@@ -1,0 +1,33 @@
+const VIPER = {
+  id: "viper",
+  name: "Viper",
+  spriteSet: {
+    base: "stickman",
+    baseR: "stickmanR",
+    attack: "stickmanAttacks",
+    attackR: "stickmanAttacksR",
+    kick: "stickmanAttacks",
+    kickR: "stickmanAttacksR",
+    special: "stickmanAttacks",
+    specialR: "stickmanAttacksR",
+  },
+  maxHp: 100,
+  power: 19,
+  guard: 9,
+  swift: 30,
+  spirit: 24,
+  specialType: "damage",
+  maxEnergy: 110,
+  energyRegen: 18,
+  specialEnergyCost: 30,
+  critChance: 22,
+  movespeed: { x: 7.5, y: 5.2 },
+  punchDamage: 19,
+  kickDamage: 25,
+  specialDamage: 30,
+  specialCooldownMs: 3200,
+  tint: "rgba(22, 163, 74, 0.28)",
+  accentColor: "#22c55e",
+};
+
+module.exports = VIPER;

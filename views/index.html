@@ -1,0 +1,974 @@
+<!DOCTYPE html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+    />
+    <title>Fight Arena</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        -webkit-tap-highlight-color: transparent;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+
+      input {
+        user-select: text;
+        -webkit-user-select: text;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: #f3f4f6;
+        overflow: hidden;
+        touch-action: none;
+        font-family: system-ui, -apple-system, sans-serif;
+      }
+
+      #game-wrapper {
+        width: 100%;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 12px;
+      }
+
+      #canvas-container {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        max-width: 100%;
+        max-height: 100%;
+        aspect-ratio: 800 / 600;
+        border: 5px solid #111827;
+        background: #ffffff;
+        overflow: hidden;
+      }
+
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        background: #ffffff;
+        touch-action: none;
+      }
+
+      #settings-trigger {
+        display: none;
+        position: absolute;
+        top: 10px;
+        right: 12px;
+        z-index: 25;
+        align-items: center;
+        gap: 5px;
+        padding: 4px 10px;
+        border-radius: 7px;
+        border: 1.5px solid rgba(17, 24, 39, 0.75);
+        background: rgba(17, 24, 39, 0.85);
+        color: #f9fafb;
+        font-family: monospace;
+        font-size: 12px;
+        font-weight: 700;
+        line-height: 1.2;
+        cursor: pointer;
+        touch-action: manipulation;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+        transition: background 0.15s ease, transform 0.1s ease;
+      }
+
+      body.is-logged-in #settings-trigger {
+        display: inline-flex;
+      }
+
+      #settings-trigger:hover,
+      #settings-trigger:active {
+        background: rgba(37, 99, 235, 0.92);
+        transform: translateY(-1px);
+      }
+
+      #arena-overlay {
+        position: absolute;
+        inset: 0;
+        background: rgba(15, 23, 42, 0.62);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+        z-index: 15;
+        transition: opacity 0.18s ease, background 0.2s ease;
+      }
+
+      #arena-overlay.is-offline {
+        background: rgba(3, 7, 18, 0.9);
+      }
+
+      #arena-overlay.hidden {
+        display: none;
+      }
+
+      .overlay-card {
+        background: rgba(17, 24, 39, 0.94);
+        border: 2px solid rgba(255, 255, 255, 0.22);
+        border-radius: 14px;
+        padding: 16px 18px;
+        color: #f9fafb;
+        text-align: center;
+        max-width: 520px;
+        width: 100%;
+        box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+      }
+
+      .overlay-title {
+        margin: 0 0 4px;
+        font-size: 20px;
+        font-weight: 800;
+        letter-spacing: 0.4px;
+      }
+
+      .overlay-subtitle {
+        margin: 0 0 12px;
+        font-size: 12px;
+        color: #d1d5db;
+      }
+
+      /* Menu Utama Pengaturan */
+      .settings-menu-list {
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+        margin-top: 10px;
+      }
+
+      .settings-menu-btn {
+        width: 100%;
+        padding: 11px 14px;
+        border-radius: 10px;
+        border: 2px solid rgba(255, 255, 255, 0.22);
+        background: rgba(31, 41, 55, 0.95);
+        color: #f9fafb;
+        font-size: 14px;
+        font-weight: 800;
+        cursor: pointer;
+        touch-action: manipulation;
+        transition: background 0.15s ease, border-color 0.15s ease;
+      }
+
+      .settings-menu-btn:hover,
+      .settings-menu-btn:active {
+        border-color: #60a5fa;
+        background: rgba(37, 99, 235, 0.45);
+      }
+
+      .settings-menu-btn.is-danger {
+        border-color: rgba(248, 113, 113, 0.65);
+        background: rgba(185, 28, 28, 0.32);
+        color: #fecaca;
+      }
+
+      .settings-menu-btn.is-danger:hover,
+      .settings-menu-btn.is-danger:active {
+        background: rgba(220, 38, 38, 0.85);
+        color: #ffffff;
+      }
+
+      /* Sub-panel Keybinds */
+      .keybind-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 6px;
+        text-align: left;
+      }
+
+      .keybind-heading {
+        font-size: 13px;
+        font-weight: 800;
+        color: #f9fafb;
+      }
+
+      .keybind-reset-btn {
+        padding: 4px 8px;
+        border-radius: 7px;
+        border: 1px solid rgba(148, 163, 184, 0.45);
+        background: rgba(55, 65, 81, 0.7);
+        color: #e5e7eb;
+        font-size: 11px;
+        font-weight: 700;
+        cursor: pointer;
+        touch-action: manipulation;
+      }
+
+      .keybind-reset-btn:hover:not(:disabled),
+      .keybind-reset-btn:active:not(:disabled) {
+        border-color: #60a5fa;
+        background: rgba(37, 99, 235, 0.45);
+      }
+
+      .keybind-reset-btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+
+      .keybind-device-status {
+        font-size: 11px;
+        padding: 6px 9px;
+        border-radius: 8px;
+        margin-bottom: 8px;
+        text-align: left;
+        background: rgba(31, 41, 55, 0.9);
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        color: #cbd5e1;
+      }
+
+      .keybind-device-status.is-ready {
+        border-color: rgba(34, 197, 94, 0.55);
+        background: rgba(20, 83, 45, 0.35);
+        color: #bbf7d0;
+      }
+
+      .keybind-device-status.is-locked {
+        border-color: rgba(251, 191, 36, 0.55);
+        background: rgba(120, 53, 15, 0.35);
+        color: #fde68a;
+      }
+
+      .keybind-list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        max-height: 220px;
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        overscroll-behavior: contain;
+        touch-action: pan-y;
+        padding-right: 3px;
+        text-align: left;
+      }
+
+      .keybind-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 9px;
+        border-radius: 8px;
+        background: rgba(31, 41, 55, 0.92);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        font-size: 12px;
+      }
+
+      .keybind-action-name {
+        font-weight: 700;
+        color: #f3f4f6;
+      }
+
+      .keybind-capture-btn {
+        min-width: 118px;
+        padding: 5px 9px;
+        border-radius: 7px;
+        border: 1.5px solid rgba(96, 165, 250, 0.65);
+        background: rgba(30, 58, 138, 0.55);
+        color: #dbeafe;
+        font-family: monospace;
+        font-size: 11px;
+        font-weight: 700;
+        text-align: center;
+        cursor: pointer;
+        touch-action: manipulation;
+      }
+
+      .keybind-capture-btn:hover:not(:disabled),
+      .keybind-capture-btn:active:not(:disabled) {
+        background: rgba(37, 99, 235, 0.85);
+        color: #ffffff;
+      }
+
+      .keybind-capture-btn.is-listening {
+        border-color: #fbbf24;
+        background: rgba(217, 119, 6, 0.75);
+        color: #fffbeb;
+      }
+
+      .keybind-capture-btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+        border-color: rgba(148, 163, 184, 0.35);
+        background: rgba(55, 65, 81, 0.5);
+        color: #9ca3af;
+      }
+
+      .keybind-save-feedback {
+        min-height: 16px;
+        margin-top: 7px;
+        font-size: 11.5px;
+        font-weight: 700;
+        color: #4ade80;
+      }
+
+      .settings-actions {
+        display: flex;
+        gap: 10px;
+        margin-top: 8px;
+      }
+
+      .settings-btn-save {
+        flex: 1;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 2px solid rgba(74, 222, 128, 0.7);
+        background: rgba(21, 128, 61, 0.45);
+        color: #dcfce7;
+        font-size: 13px;
+        font-weight: 800;
+        cursor: pointer;
+        touch-action: manipulation;
+      }
+
+      .settings-btn-save:hover:not(:disabled),
+      .settings-btn-save:active:not(:disabled) {
+        background: rgba(22, 163, 74, 0.9);
+        color: #ffffff;
+      }
+
+      .settings-btn-save:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+
+      .settings-btn-close {
+        flex: 1;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 2px solid rgba(255, 255, 255, 0.22);
+        background: rgba(55, 65, 81, 0.85);
+        color: #f9fafb;
+        font-size: 13px;
+        font-weight: 700;
+        cursor: pointer;
+        touch-action: manipulation;
+      }
+
+      .settings-btn-close:hover,
+      .settings-btn-close:active {
+        border-color: #60a5fa;
+        background: rgba(37, 99, 235, 0.45);
+      }
+
+      .panel-topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 10px;
+        padding-bottom: 8px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+        font-size: 12px;
+      }
+
+      .logout-btn {
+        padding: 5px 10px;
+        border-radius: 8px;
+        border: 1px solid rgba(248, 113, 113, 0.6);
+        background: rgba(185, 28, 28, 0.25);
+        color: #fca5a5;
+        font-size: 11px;
+        font-weight: 700;
+        cursor: pointer;
+        touch-action: manipulation;
+      }
+
+      .logout-btn:hover {
+        background: rgba(220, 38, 38, 0.45);
+        color: #ffffff;
+      }
+
+      .auth-form {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        margin-bottom: 10px;
+      }
+
+      .auth-input {
+        padding: 9px 11px;
+        border-radius: 8px;
+        border: 1px solid #4b5563;
+        background: #1f2937;
+        color: #ffffff;
+        font-size: 13px;
+      }
+
+      .auth-actions {
+        display: flex;
+        gap: 8px;
+      }
+
+      .auth-error {
+        color: #f87171;
+        font-size: 12px;
+        min-height: 16px;
+        margin-bottom: 8px;
+      }
+
+      .char-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 9px;
+      }
+
+      .char-card-btn {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 3px;
+        padding: 9px 11px;
+        border-radius: 10px;
+        border: 2px solid rgba(255, 255, 255, 0.2);
+        background: rgba(31, 41, 55, 0.95);
+        color: #ffffff;
+        cursor: pointer;
+        text-align: left;
+        touch-action: manipulation;
+        transition: transform 0.1s ease, border-color 0.15s ease, background 0.15s ease;
+      }
+
+      .auth-actions .char-card-btn {
+        flex: 1;
+        align-items: center;
+        font-weight: 700;
+      }
+
+      .char-card-btn[data-char="neon"] {
+        grid-column: 1 / -1;
+        border-color: rgba(6, 182, 212, 0.55);
+      }
+
+      .char-card-btn:hover,
+      .char-card-btn:active {
+        border-color: #60a5fa;
+        background: rgba(37, 99, 235, 0.35);
+        transform: translateY(-1px);
+      }
+
+      .char-card-header {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 14px;
+        font-weight: 700;
+      }
+
+      .char-dot {
+        width: 11px;
+        height: 11px;
+        border-radius: 9999px;
+        display: inline-block;
+        border: 1px solid rgba(255, 255, 255, 0.6);
+      }
+
+      .char-stats {
+        font-size: 11px;
+        color: #cbd5e1;
+        line-height: 1.35;
+      }
+
+      .cooldown-number {
+        font-size: 42px;
+        font-weight: 900;
+        color: #f87171;
+        line-height: 1.1;
+        margin: 8px 0;
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* Kontrol layar sentuh: tersembunyi secara default */
+      #touch-controls {
+        display: none;
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        z-index: 20;
+        padding: 18px 22px;
+      }
+
+      body.is-touch-device.is-playing #touch-controls {
+        display: block;
+      }
+
+      body.is-touch-device #game-wrapper {
+        justify-content: flex-start;
+        padding-top: 14px;
+      }
+
+      body.is-touch-device #canvas-container {
+        max-height: 55vh;
+      }
+
+      .dpad {
+        position: absolute;
+        left: 20px;
+        bottom: 20px;
+        width: 156px;
+        height: 156px;
+        pointer-events: auto;
+        touch-action: none;
+      }
+
+      .touch-btn {
+        position: absolute;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border: 2px solid rgba(17, 24, 39, 0.75);
+        background: rgba(255, 255, 255, 0.78);
+        color: #111827;
+        font-weight: 700;
+        font-size: 18px;
+        border-radius: 14px;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
+        touch-action: none;
+        cursor: pointer;
+      }
+
+      .touch-btn.is-pressed {
+        background: rgba(37, 99, 235, 0.85);
+        color: #ffffff;
+        transform: scale(0.95);
+      }
+
+      .btn-up {
+        top: 0;
+        left: 52px;
+        width: 52px;
+        height: 52px;
+      }
+
+      .btn-down {
+        bottom: 0;
+        left: 52px;
+        width: 52px;
+        height: 52px;
+      }
+
+      .btn-left {
+        top: 52px;
+        left: 0;
+        width: 52px;
+        height: 52px;
+      }
+
+      .btn-right {
+        top: 52px;
+        right: 0;
+        width: 52px;
+        height: 52px;
+      }
+
+      .action-pad {
+        position: absolute;
+        right: 20px;
+        bottom: 22px;
+        display: grid;
+        grid-template-columns: repeat(2, 68px);
+        gap: 10px;
+        pointer-events: auto;
+        touch-action: none;
+      }
+
+      .btn-attack,
+      .btn-kick,
+      .btn-special {
+        position: relative;
+        width: 68px;
+        height: 68px;
+        border-radius: 9999px;
+        color: #ffffff;
+        font-size: 12px;
+        letter-spacing: 0.4px;
+      }
+
+      .btn-attack {
+        background: rgba(220, 38, 38, 0.85);
+        border: 2.5px solid rgba(127, 29, 29, 0.9);
+      }
+
+      .btn-kick {
+        background: rgba(217, 119, 6, 0.88);
+        border: 2.5px solid rgba(120, 53, 15, 0.92);
+      }
+
+      .btn-special {
+        grid-column: 1 / -1;
+        width: 100%;
+        height: 46px;
+        border-radius: 9999px;
+        background: rgba(8, 145, 178, 0.9);
+        border: 2.5px solid rgba(22, 78, 99, 0.95);
+      }
+
+      .btn-attack.is-pressed {
+        background: rgba(185, 28, 28, 0.98);
+        transform: scale(0.94);
+      }
+
+      .btn-kick.is-pressed {
+        background: rgba(180, 83, 9, 0.98);
+        transform: scale(0.94);
+      }
+
+      .btn-special.is-pressed {
+        background: rgba(14, 116, 144, 0.98);
+        transform: scale(0.96);
+      }
+
+      body.is-touch-device .keyboard-hint {
+        display: none !important;
+      }
+
+      @media (pointer: coarse) {
+        .keyboard-hint {
+          display: none !important;
+        }
+      }
+
+      @media (max-width: 768px), (pointer: coarse) {
+        .keyboard-hint {
+          display: none !important;
+        }
+
+        #settings-trigger {
+          top: 8px;
+          right: 8px;
+          padding: 3px 8px;
+          font-size: 11px;
+        }
+
+        #settings-panel.overlay-card,
+        #keybinds-panel.overlay-card {
+          max-width: 370px;
+          padding: 12px 13px;
+        }
+
+        .keybind-list {
+          max-height: 155px;
+        }
+
+        #select-panel.overlay-card {
+          max-width: 360px;
+          padding: 12px 13px;
+        }
+
+        #select-panel .overlay-title {
+          font-size: 17px;
+          margin-bottom: 8px;
+        }
+
+        #select-panel .char-grid {
+          display: flex;
+          flex-direction: column;
+          gap: 7px;
+          max-height: 185px;
+          overflow-y: auto;
+          -webkit-overflow-scrolling: touch;
+          overscroll-behavior: contain;
+          touch-action: pan-y;
+          padding-right: 4px;
+        }
+
+        #select-panel .char-grid::-webkit-scrollbar {
+          width: 4px;
+        }
+
+        #select-panel .char-grid::-webkit-scrollbar-track {
+          background: rgba(255, 255, 255, 0.06);
+          border-radius: 9999px;
+        }
+
+        #select-panel .char-grid::-webkit-scrollbar-thumb {
+          background: rgba(148, 163, 184, 0.65);
+          border-radius: 9999px;
+        }
+
+        #select-panel .char-card-btn,
+        #select-panel .char-card-btn[data-char="neon"] {
+          grid-column: auto;
+          width: 100%;
+          flex-shrink: 0;
+          padding: 8px 10px;
+          border-radius: 9px;
+        }
+
+        #select-panel .char-card-header {
+          font-size: 13px;
+        }
+
+        #select-panel .char-stats {
+          font-size: 10.5px;
+        }
+      }
+
+      @media (max-width: 480px) {
+        .overlay-card {
+          padding: 11px 12px;
+        }
+        .overlay-title {
+          font-size: 16px;
+        }
+        .overlay-subtitle {
+          font-size: 11px;
+          margin-bottom: 8px;
+        }
+        #select-panel .char-grid {
+          max-height: 155px;
+        }
+        .action-pad {
+          grid-template-columns: repeat(2, 60px);
+          gap: 8px;
+          right: 16px;
+          bottom: 20px;
+        }
+        .btn-attack,
+        .btn-kick {
+          width: 60px;
+          height: 60px;
+          font-size: 11px;
+        }
+        .btn-special {
+          height: 42px;
+          font-size: 11px;
+        }
+      }
+
+      @media (min-width: 768px) and (pointer: coarse) {
+        #select-panel .char-grid {
+          max-height: 240px;
+        }
+        .dpad {
+          width: 174px;
+          height: 174px;
+          left: 28px;
+          bottom: 28px;
+        }
+        .btn-up,
+        .btn-down,
+        .btn-left,
+        .btn-right {
+          width: 58px;
+          height: 58px;
+        }
+        .btn-up {
+          left: 58px;
+        }
+        .btn-down {
+          left: 58px;
+        }
+        .btn-left,
+        .btn-right {
+          top: 58px;
+        }
+        .action-pad {
+          grid-template-columns: repeat(2, 78px);
+          right: 28px;
+          bottom: 28px;
+        }
+        .btn-attack,
+        .btn-kick {
+          width: 78px;
+          height: 78px;
+          font-size: 13px;
+        }
+        .btn-special {
+          height: 50px;
+          font-size: 13px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="game-wrapper">
+      <div id="canvas-container">
+        <canvas id="canvas" width="800" height="600"></canvas>
+
+        <button type="button" id="settings-trigger" title="Pengaturan">
+          <span>⚙</span>
+        </button>
+
+        <div id="arena-overlay">
+          <!-- Menu Utama Pengaturan -->
+          <div id="settings-panel" class="overlay-card" style="display: none">
+            <h2 class="overlay-title">Pengaturan</h2>
+            <p id="settings-user-info" class="overlay-subtitle">
+              Kelola pengaturan &amp; sesi akun kamu
+            </p>
+            <div class="settings-menu-list">
+              <button type="button" id="settings-btn-keybinds" class="settings-menu-btn">
+                Keybinds
+              </button>
+              <button type="button" id="settings-btn-logout" class="settings-menu-btn is-danger">
+                Logout
+              </button>
+              <button type="button" id="settings-btn-close" class="settings-menu-btn">
+                Kembali
+              </button>
+            </div>
+          </div>
+
+          <!-- Sub-Panel Keybinds -->
+          <div id="keybinds-panel" class="overlay-card" style="display: none">
+            <h2 class="overlay-title">Keybinds</h2>
+            <div class="keybind-header">
+              <span class="keybind-heading">Remap Tombol &amp; Controller</span>
+              <button type="button" id="keybind-reset-btn" class="keybind-reset-btn">
+                Reset Default
+              </button>
+            </div>
+            <div id="keybind-device-status" class="keybind-device-status">
+              Memeriksa perangkat input...
+            </div>
+            <div id="keybind-list" class="keybind-list"></div>
+            <div id="keybind-save-feedback" class="keybind-save-feedback"></div>
+            <div class="settings-actions">
+              <button type="button" id="keybinds-btn-save" class="settings-btn-save">
+                Simpan
+              </button>
+              <button type="button" id="keybinds-btn-back" class="settings-btn-close">
+                Kembali
+              </button>
+            </div>
+          </div>
+
+          <div id="network-panel" class="overlay-card" style="display: none">
+            <h2 id="network-status-title" class="overlay-title" style="color: #fbbf24">
+              RECONNECTING
+            </h2>
+            <p id="network-status-desc" class="overlay-subtitle">
+              Koneksi terputus di tengah permainan. Mencoba menyambung ulang...
+            </p>
+            <div id="network-countdown" class="cooldown-number" style="color: #fbbf24">
+              60.0s
+            </div>
+            <p class="overlay-subtitle" style="margin-bottom: 0">
+              Menampilkan notifikasi status jaringan
+            </p>
+          </div>
+
+          <div id="auth-panel" class="overlay-card">
+            <h2 class="overlay-title">Login / Daftar</h2>
+            <p class="overlay-subtitle">
+              Masuk untuk menyimpan progres &amp; menampilkan username di arena
+            </p>
+            <div class="auth-form">
+              <input
+                id="auth-username"
+                class="auth-input"
+                type="text"
+                placeholder="Username (3-16 karakter)"
+                autocomplete="username"
+              />
+              <input
+                id="auth-password"
+                class="auth-input"
+                type="password"
+                placeholder="Password (min. 4 karakter)"
+                autocomplete="current-password"
+              />
+            </div>
+            <div id="auth-error" class="auth-error"></div>
+            <div class="auth-actions">
+              <button type="button" id="btn-login" class="char-card-btn">Login</button>
+              <button type="button" id="btn-register" class="char-card-btn">Daftar</button>
+            </div>
+          </div>
+
+          <div id="select-panel" class="overlay-card" style="display: none">
+            <div class="panel-topbar">
+              <span id="player-summary"></span>
+              <button type="button" id="btn-logout" class="logout-btn">Logout</button>
+            </div>
+            <h2 class="overlay-title">Pilih Karakter</h2>
+            <p class="overlay-subtitle keyboard-hint">
+              Keyboard: WASD gerak • K punch • L kick • J skill spesial
+            </p>
+            <div class="char-grid">
+              <button type="button" class="char-card-btn" data-char="fighter">
+                <span class="char-card-header">
+                  <span class="char-dot" style="background: #d6cfc2"></span>
+                  Fighter
+                </span>
+                <span class="char-stats">HP 105 • PWR 22 • GRD 16 • SWF 16 • SPR 16</span>
+              </button>
+
+              <button type="button" class="char-card-btn" data-char="crimson">
+                <span class="char-card-header">
+                  <span class="char-dot" style="background: #ef4444"></span>
+                  Crimson
+                </span>
+                <span class="char-stats">HP 90 • PWR 32 • GRD 8 • SWF 18 • SPR 12</span>
+              </button>
+
+              <button type="button" class="char-card-btn" data-char="bruiser">
+                <span class="char-card-header">
+                  <span class="char-dot" style="background: #3b82f6"></span>
+                  Bruiser
+                </span>
+                <span class="char-stats">HP 145 • PWR 24 • GRD 30 • SWF 6 • SPR 14</span>
+              </button>
+
+              <button type="button" class="char-card-btn" data-char="viper">
+                <span class="char-card-header">
+                  <span class="char-dot" style="background: #22c55e"></span>
+                  Viper
+                </span>
+                <span class="char-stats">HP 100 • PWR 19 • GRD 9 • SWF 30 • SPR 24</span>
+              </button>
+
+              <button type="button" class="char-card-btn" data-char="neon">
+                <span class="char-card-header">
+                  <span class="char-dot" style="background: #06b6d4"></span>
+                  Neon Warrior
+                </span>
+                <span class="char-stats">HP 110 • PWR 28 • GRD 14 • SWF 18 • SPR 22</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="respawn-panel" class="overlay-card" style="display: none">
+            <h2 class="overlay-title">Kamu Kalah!</h2>
+            <p class="overlay-subtitle">Menunggu waktu respawn sebelum memilih karakter...</p>
+            <div id="respawn-timer" class="cooldown-number">10.0s</div>
+            <p class="overlay-subtitle" style="margin-bottom: 0">
+              Kamu tetap bisa memantau arena di belakang layar
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="touch-controls" aria-hidden="true">
+      <div class="dpad">
+        <button type="button" class="touch-btn btn-up" data-button="up">▲</button>
+        <button type="button" class="touch-btn btn-down" data-button="down">▼</button>
+        <button type="button" class="touch-btn btn-left" data-button="left">◀</button>
+        <button type="button" class="touch-btn btn-right" data-button="right">▶</button>
+      </div>
+      <div class="action-pad">
+        <button type="button" class="touch-btn btn-attack" data-button="attack">PUNCH</button>
+        <button type="button" class="touch-btn btn-kick" data-button="kick">KICK</button>
+        <button type="button" class="touch-btn btn-special" data-button="special">SKILL</button>
+      </div>
+    </div>
+
+    <script type="module" src="/build/client.bundle.js"></script>
+  </body>
+</html>

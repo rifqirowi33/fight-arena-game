@@ -1,0 +1,33 @@
+const CRIMSON = {
+  id: "crimson",
+  name: "Crimson",
+  spriteSet: {
+    base: "stickman",
+    baseR: "stickmanR",
+    attack: "stickmanAttacks",
+    attackR: "stickmanAttacksR",
+    kick: "stickmanAttacks",
+    kickR: "stickmanAttacksR",
+    special: "stickmanAttacks",
+    specialR: "stickmanAttacksR",
+  },
+  maxHp: 90,
+  power: 32,
+  guard: 8,
+  swift: 18,
+  spirit: 12,
+  specialType: "damage",
+  maxEnergy: 100,
+  energyRegen: 15,
+  specialEnergyCost: 35,
+  critChance: 24,
+  movespeed: { x: 6.8, y: 4.5 },
+  punchDamage: 26,
+  kickDamage: 32,
+  specialDamage: 42,
+  specialCooldownMs: 4000,
+  tint: "rgba(220, 38, 38, 0.28)",
+  accentColor: "#ef4444",
+};
+
+module.exports = CRIMSON;

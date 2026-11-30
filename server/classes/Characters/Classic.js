@@ -1,0 +1,33 @@
+const CLASSIC = {
+  id: "classic",
+  name: "Classic",
+  spriteSet: {
+    base: "stickman",
+    baseR: "stickmanR",
+    attack: "stickmanAttacks",
+    attackR: "stickmanAttacksR",
+    kick: "stickmanAttacks",
+    kickR: "stickmanAttacksR",
+    special: "stickmanAttacks",
+    specialR: "stickmanAttacksR",
+  },
+  maxHp: 100,
+  power: 20,
+  guard: 12,
+  swift: 12,
+  spirit: 12,
+  specialType: "damage",
+  maxEnergy: 100,
+  energyRegen: 14,
+  specialEnergyCost: 35,
+  critChance: 12,
+  movespeed: { x: 6, y: 4 },
+  punchDamage: 20,
+  kickDamage: 25,
+  specialDamage: 32,
+  specialCooldownMs: 4000,
+  tint: null,
+  accentColor: "#d6cfc2",
+};
+
+module.exports = CLASSIC;
