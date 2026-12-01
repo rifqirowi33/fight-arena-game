@@ -76,6 +76,39 @@ class Game {
     this.clients = new Map();
     this.pendingCombatEvents = [];
     this.suspendedSessions = new Map();
+    this.activeGuestNumbers = new Set();
+  }
+
+  allocateGuestUsername() {
+    let n = 1;
+    while (this.activeGuestNumbers.has(n)) {
+      n++;
+    }
+    this.activeGuestNumbers.add(n);
+    return { guestNumber: n, username: `guest${n}` };
+  }
+
+  releaseGuestUsernameForPlayer(player) {
+    if (!player) return;
+    if (typeof player.guestNumber === "number") {
+      this.activeGuestNumbers.delete(player.guestNumber);
+      player.guestNumber = null;
+    } else if (typeof player.username === "string") {
+      const match = /^guest(\d+)$/.exec(player.username);
+      if (match) {
+        this.activeGuestNumbers.delete(Number(match[1]));
+      }
+    }
+  }
+
+  cleanupGuestPlayer(player) {
+    if (!player || !player.isGuest) return;
+    this.releaseGuestUsernameForPlayer(player);
+    player.isGuest = false;
+    if (typeof player.clearAccount === "function") {
+      player.clearAccount();
+    }
+    this.removePlayerEntity(player);
   }
 
   broadcast(event, data) {
@@ -109,7 +142,6 @@ class Game {
     });
   }
 
-  // Kembalikan sesi lama ke halaman login tanpa menutup koneksi WebSocket-nya
   evictOtherAccountSessions(accountId, activeSocketId) {
     if (!accountId) return;
 
@@ -131,6 +163,7 @@ class Game {
 
   removePlayerEntity(player) {
     if (!player) return;
+    this.releaseGuestUsernameForPlayer(player);
     const accountId = player.accountId;
 
     if (this.players[player.id] === player) {
@@ -181,6 +214,12 @@ class Game {
     const player = this.players[id];
     if (!player) return;
 
+    // Guest tidak memiliki reconnect / resume: langsung hapus bersih
+    if (player.isGuest) {
+      this.cleanupGuestPlayer(player);
+      return;
+    }
+
     if (player.accountId && player.resumeToken) {
       const now = Date.now();
       const disconnectAt =
@@ -228,7 +267,7 @@ class Game {
     if (oldSocketId && this.players[oldSocketId] === entry.player) {
       delete this.players[oldSocketId];
     }
-    
+
     this.players[newSocketId] = entry.player;
     entry.player.resumeFromReconnect(newSocketId);
     this.suspendedSessions.delete(accountId);
@@ -249,6 +288,7 @@ class Game {
     if (profile) {
       this.syncProfile(ws, accountId);
     }
+
     return entry.player;
   }
 
@@ -271,9 +311,66 @@ class Game {
         }
         break;
       }
+      case "quickLogin": {
+        const player = this.players[id];
+        if (!player) return;
+
+        // Bersihkan jika socket ini sebelumnya sudah memegang guest lain
+        if (player.isGuest) {
+          this.releaseGuestUsernameForPlayer(player);
+        } else if (typeof player.clearAccount === "function") {
+          player.clearAccount();
+        }
+
+        const { guestNumber, username } = this.allocateGuestUsername();
+        player.isGuest = true;
+        player.guestNumber = guestNumber;
+        player.username = username;
+        player.accountId = null;
+        player.resumeToken = null;
+        player.unlimitedSession = false;
+
+        // Jika Player punya helper setGuestAccount, pakai bila ada
+        if (typeof player.setGuestAccount === "function") {
+          player.setGuestAccount(username);
+        }
+
+        const guestUser = {
+          id: `guest:${id}`,
+          username,
+          isGuest: true,
+          wins: 0,
+          losses: 0,
+          totalDamage: 0,
+        };
+
+        const selfPayload = {
+          ...player.getSelfStatus(),
+          id,
+          username,
+          authenticated: true,
+          isGuest: true,
+          resumeToken: null,
+        };
+
+        this.sendTo(ws, "authSuccess", {
+          user: guestUser,
+          keybinds: null,
+          isGuest: true,
+        });
+        this.sendTo(ws, "selfStatus", selfPayload);
+        break;
+      }
       case "resumeSession": {
         const accountId = msg.data?.accountId;
         const resumeToken = msg.data?.resumeToken;
+        // Guest tidak pernah punya resumeToken
+        if (!accountId || !resumeToken || String(accountId).startsWith("guest:")) {
+          this.sendTo(ws, "resumeFailed", {
+            message: "Sesi tidak dapat dilanjutkan atau sudah berakhir.",
+          });
+          break;
+        }
         const resumed = this.resumeSuspendedSession(
           ws,
           id,
@@ -289,6 +386,12 @@ class Game {
       }
       case "register": {
         const player = this.players[id];
+        if (player?.isGuest) {
+          this.sendTo(ws, "authError", {
+            message: "Akun Quick Login (Guest) tidak dapat melakukan registrasi.",
+          });
+          return;
+        }
         const { username, password } = msg.data || {};
         const res = await registerUser(username, password);
         if (!res.ok) {
@@ -304,6 +407,12 @@ class Game {
       }
       case "login": {
         const player = this.players[id];
+        if (player?.isGuest) {
+          this.cleanupGuestPlayer(player);
+          const freshPlayer = new Player(this, id, this.arena);
+          this.players[id] = freshPlayer;
+        }
+        const activePlayer = this.players[id];
         const { username, password } = msg.data || {};
         const res = await loginUser(username, password);
         if (!res.ok) {
@@ -330,15 +439,15 @@ class Game {
 
         this.evictOtherAccountSessions(res.user.id, id);
 
-        player.setAccount(res.user);
+        activePlayer.setAccount(res.user);
         const keybinds = getUserKeybinds(res.user.id);
         this.sendTo(ws, "authSuccess", { user: res.user, keybinds });
-        this.sendTo(ws, "selfStatus", player.getSelfStatus());
+        this.sendTo(ws, "selfStatus", activePlayer.getSelfStatus());
         break;
       }
       case "updateKeybinds": {
         const player = this.players[id];
-        if (!player || !player.accountId) return;
+        if (!player || player.isGuest || !player.accountId) return;
         const sanitized = sanitizeKeybindsPayload(msg.data?.keybinds);
         if (!sanitized) return;
         saveUserKeybinds(player.accountId, sanitized);
@@ -347,6 +456,14 @@ class Game {
       case "logout": {
         const player = this.players[id];
         if (player) {
+          if (player.isGuest) {
+            this.cleanupGuestPlayer(player);
+            const replacement = new Player(this, id, this.arena);
+            this.players[id] = replacement;
+            this.sendTo(ws, "loggedOut", {});
+            this.sendTo(ws, "selfStatus", replacement.getSelfStatus());
+            break;
+          }
           if (player.accountId) {
             this.suspendedSessions.delete(player.accountId);
           }
@@ -370,9 +487,23 @@ class Game {
         if (player && typeof characterId === "string") {
           const accepted = player.selectAndSpawn(characterId);
           if (accepted) {
-            this.evictOtherAccountSessions(player.accountId, id);
-            this.sendTo(ws, "selfStatus", player.getSelfStatus());
-            this.syncProfile(ws, player.accountId);
+            if (!player.isGuest && player.accountId) {
+              this.evictOtherAccountSessions(player.accountId, id);
+            }
+            const statusPayload = player.isGuest
+              ? {
+                  ...player.getSelfStatus(),
+                  id,
+                  username: player.username,
+                  authenticated: true,
+                  isGuest: true,
+                  resumeToken: null,
+                }
+              : player.getSelfStatus();
+            this.sendTo(ws, "selfStatus", statusPayload);
+            if (!player.isGuest && player.accountId) {
+              this.syncProfile(ws, player.accountId);
+            }
           }
         }
         break;
@@ -386,6 +517,11 @@ class Game {
     for (const [accountId, session] of this.suspendedSessions.entries()) {
       if (!session || !session.player) {
         this.suspendedSessions.delete(accountId);
+        continue;
+      }
+
+      if (session.player.isGuest) {
+        this.cleanupGuestPlayer(session.player);
         continue;
       }
 
@@ -409,7 +545,17 @@ class Game {
 
       if (player.status !== prevStatus) {
         const ws = this.clients.get(id);
-        this.sendTo(ws, "selfStatus", player.getSelfStatus());
+        const statusPayload = player.isGuest
+          ? {
+              ...player.getSelfStatus(),
+              id,
+              username: player.username,
+              authenticated: true,
+              isGuest: true,
+              resumeToken: null,
+            }
+          : player.getSelfStatus();
+        this.sendTo(ws, "selfStatus", statusPayload);
       }
     }
   }
@@ -427,6 +573,7 @@ class Game {
       const info = player.getDrawInfo();
       visiblePlayers.push({
         ...info,
+        username: player.isGuest ? player.username : info.username,
         position: {
           x: Number(info.position.x.toFixed(1)),
           y: Number(info.position.y.toFixed(1)),
@@ -447,7 +594,17 @@ class Game {
     for (const [id, player] of Object.entries(this.players)) {
       if (player && player.status === Player.PLAYER_STATUS.DEAD) {
         const ws = this.clients.get(id);
-        this.sendTo(ws, "selfStatus", player.getSelfStatus());
+        const statusPayload = player.isGuest
+          ? {
+              ...player.getSelfStatus(),
+              id,
+              username: player.username,
+              authenticated: true,
+              isGuest: true,
+              resumeToken: null,
+            }
+          : player.getSelfStatus();
+        this.sendTo(ws, "selfStatus", statusPayload);
       }
     }
   }
@@ -499,7 +656,8 @@ class Game {
 
     player.takeDamage(finalDamage, attack.knockback || null);
 
-    if (attacker.accountId) {
+    // Guest tidak menyimpan statistik damage/win/loss ke database
+    if (!attacker.isGuest && attacker.accountId) {
       recordDamageDealt(attacker.accountId, finalDamage);
     }
 
@@ -528,17 +686,27 @@ class Game {
     player.animation?.pause?.(4);
 
     if (player.status === Player.PLAYER_STATUS.DEAD) {
-      if (player.accountId) {
+      if (!player.isGuest && player.accountId) {
         recordPlayerLoss(player.accountId);
         this.syncProfile(this.clients.get(player.id), player.accountId);
       }
-      if (attacker.accountId) {
+      if (!attacker.isGuest && attacker.accountId) {
         recordPlayerWin(attacker.accountId);
         this.syncProfile(this.clients.get(attacker.id), attacker.accountId);
       }
 
       const ws = this.clients.get(player.id);
-      this.sendTo(ws, "selfStatus", player.getSelfStatus());
+      const statusPayload = player.isGuest
+        ? {
+            ...player.getSelfStatus(),
+            id: player.id,
+            username: player.username,
+            authenticated: true,
+            isGuest: true,
+            resumeToken: null,
+          }
+        : player.getSelfStatus();
+      this.sendTo(ws, "selfStatus", statusPayload);
     }
   }
 
@@ -608,7 +776,7 @@ class Game {
 
         player.takeDamage(finalDamage, attack.knockback || null);
 
-        if (attacker.accountId) {
+        if (!attacker.isGuest && attacker.accountId) {
           recordDamageDealt(attacker.accountId, finalDamage);
         }
 
@@ -638,17 +806,27 @@ class Game {
         player.animation.pause(5);
 
         if (player.status === Player.PLAYER_STATUS.DEAD) {
-          if (player.accountId) {
+          if (!player.isGuest && player.accountId) {
             recordPlayerLoss(player.accountId);
             this.syncProfile(this.clients.get(id), player.accountId);
           }
-          if (attacker.accountId) {
+          if (!attacker.isGuest && attacker.accountId) {
             recordPlayerWin(attacker.accountId);
             this.syncProfile(this.clients.get(attacker.id), attacker.accountId);
           }
 
           const ws = this.clients.get(id);
-          this.sendTo(ws, "selfStatus", player.getSelfStatus());
+          const statusPayload = player.isGuest
+            ? {
+                ...player.getSelfStatus(),
+                id,
+                username: player.username,
+                authenticated: true,
+                isGuest: true,
+                resumeToken: null,
+              }
+            : player.getSelfStatus();
+          this.sendTo(ws, "selfStatus", statusPayload);
         }
       }
     }

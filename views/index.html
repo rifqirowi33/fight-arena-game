@@ -414,6 +414,31 @@
         gap: 8px;
       }
 
+      .auth-quick-wrap {
+        margin-top: 8px;
+      }
+
+      .quick-login-btn {
+        width: 100%;
+        padding: 8px 11px;
+        border-radius: 9px;
+        border: 1.5px solid rgba(52, 211, 153, 0.6);
+        background: rgba(6, 95, 70, 0.35);
+        color: #a7f3d0;
+        font-size: 12px;
+        font-weight: 800;
+        cursor: pointer;
+        touch-action: manipulation;
+        transition: background 0.15s ease, border-color 0.15s ease;
+      }
+
+      .quick-login-btn:hover,
+      .quick-login-btn:active {
+        border-color: #34d399;
+        background: rgba(5, 150, 105, 0.75);
+        color: #ffffff;
+      }
+
       .auth-error {
         color: #f87171;
         font-size: 12px;
@@ -656,12 +681,52 @@
 
         #settings-panel.overlay-card,
         #keybinds-panel.overlay-card {
-          max-width: 370px;
-          padding: 12px 13px;
+          max-width: 350px;
+          padding: 10px 12px;
         }
 
-        .keybind-list {
-          max-height: 155px;
+        #keybinds-panel .overlay-title {
+          font-size: 16px;
+          margin-bottom: 4px;
+        }
+
+        #keybinds-panel .keybind-device-status {
+          font-size: 10.5px;
+          padding: 5px 8px;
+          margin-bottom: 6px;
+        }
+
+        #keybinds-panel .keybind-list {
+          max-height: 86px;
+          gap: 4px;
+        }
+
+        #keybinds-panel .keybind-row {
+          padding: 5px 8px;
+          font-size: 11px;
+        }
+
+        #keybinds-panel .keybind-capture-btn {
+          min-width: 102px;
+          padding: 4px 7px;
+          font-size: 10.5px;
+        }
+
+        #keybinds-panel .keybind-save-feedback {
+          margin-top: 5px;
+          min-height: 14px;
+          font-size: 10.5px;
+        }
+
+        #keybinds-panel .settings-actions {
+          margin-top: 6px;
+          gap: 8px;
+        }
+
+        #keybinds-panel .settings-btn-save,
+        #keybinds-panel .settings-btn-close {
+          padding: 8px 10px;
+          font-size: 12px;
         }
 
         #select-panel.overlay-card {
@@ -888,6 +953,11 @@
             <div class="auth-actions">
               <button type="button" id="btn-login" class="char-card-btn">Login</button>
               <button type="button" id="btn-register" class="char-card-btn">Daftar</button>
+            </div>
+            <div class="auth-quick-wrap">
+              <button type="button" id="btn-quick-login" class="quick-login-btn">
+                Quick Login (Guest)
+              </button>
             </div>
           </div>
 

@@ -79,6 +79,8 @@ class CharacterHandler {
     this.accountId = null;
     this.username = null;
     this.resumeToken = null;
+    this.isGuest = false;
+    this.guestNumber = null;
     this.hasSelectedCharacter = false;
     this.unlimitedSession = false;
 
@@ -276,6 +278,24 @@ class CharacterHandler {
     this.accountId = account.id;
     this.username = account.username;
     this.resumeToken = crypto.randomBytes(16).toString("hex");
+    this.isGuest = false;
+    this.guestNumber = null;
+    this.networkState = NETWORK_STATE.ONLINE;
+    this.connectionBannerLabel = null;
+    this.connectedBannerUntil = 0;
+    this.hasSelectedCharacter = false;
+    this.unlimitedSession = false;
+    this.isAfk = false;
+    this.lastActivityAt = Date.now();
+    this.hasDeathAnimation = false;
+    this.status = PLAYER_STATUS.SELECTING;
+  }
+
+  setGuestAccount(username) {
+    this.accountId = null;
+    this.username = username;
+    this.resumeToken = null;
+    this.isGuest = true;
     this.networkState = NETWORK_STATE.ONLINE;
     this.connectionBannerLabel = null;
     this.connectedBannerUntil = 0;
@@ -291,6 +311,8 @@ class CharacterHandler {
     this.accountId = null;
     this.username = null;
     this.resumeToken = null;
+    this.isGuest = false;
+    this.guestNumber = null;
     this.networkState = NETWORK_STATE.ONLINE;
     this.connectionBannerLabel = null;
     this.connectedBannerUntil = 0;
@@ -703,7 +725,7 @@ class CharacterHandler {
   canSelectCharacter() {
     return (
       this.status === PLAYER_STATUS.SELECTING &&
-      Boolean(this.accountId) &&
+      Boolean(this.accountId || this.isGuest) &&
       this.networkState === NETWORK_STATE.ONLINE
     );
   }
@@ -775,7 +797,9 @@ class CharacterHandler {
     this.status = PLAYER_STATUS.ALIVE;
     this.respawnEndTime = 0;
 
-    recordMatchStart(this.accountId, this.characterId);
+    if (!this.isGuest && this.accountId) {
+      recordMatchStart(this.accountId, this.characterId);
+    }
     return true;
   }
 
@@ -1093,11 +1117,12 @@ class CharacterHandler {
 
     return {
       id: this.id,
-      authenticated: Boolean(this.accountId),
+      authenticated: Boolean(this.accountId || this.isGuest),
+      isGuest: Boolean(this.isGuest),
       unlimitedSession: Boolean(this.unlimitedSession),
       isAfk: Boolean(this.isAfk),
       username: this.username || null,
-      resumeToken: this.resumeToken || null,
+      resumeToken: this.isGuest ? null : this.resumeToken || null,
       status: this.status,
       networkState: this.networkState,
       connectionBannerLabel: this.connectionBannerLabel,

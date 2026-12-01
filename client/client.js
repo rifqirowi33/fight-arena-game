@@ -163,6 +163,7 @@ const authPasswordInput = document.getElementById("auth-password");
 const authErrorEl = document.getElementById("auth-error");
 const btnLogin = document.getElementById("btn-login");
 const btnRegister = document.getElementById("btn-register");
+const btnQuickLogin = document.getElementById("btn-quick-login");
 const btnLogout = document.getElementById("btn-logout");
 const playerSummaryEl = document.getElementById("player-summary");
 
@@ -170,6 +171,7 @@ const SESSION_STORAGE_KEY = "stick_fighter_session_v1";
 
 let selfId = null;
 let currentUser = null;
+let isGuestUser = false;
 let savedSession = loadSavedSession();
 let isAuthenticated = false;
 let settingsView = "none";
@@ -226,6 +228,7 @@ function loadSavedSession() {
 }
 
 function persistSession(patch = {}) {
+  if (isGuestUser) return;
   savedSession = {
     ...(savedSession || {}),
     ...patch,
@@ -331,7 +334,13 @@ function saveDraftKeybindsToDatabase() {
   hasUnsavedKeybinds = false;
   listeningAction = null;
 
-  if (isAuthenticated && socket && socket.readyState === WebSocket.OPEN) {
+  if (isGuestUser) {
+    if (keybindSaveFeedbackEl) {
+      keybindSaveFeedbackEl.style.color = "#4ade80";
+      keybindSaveFeedbackEl.textContent =
+        "Keybinds diterapkan sementara untuk sesi Guest (tidak disimpan ke database).";
+    }
+  } else if (isAuthenticated && socket && socket.readyState === WebSocket.OPEN) {
     sendEvent("updateKeybinds", { keybinds: savedKeybinds });
     if (keybindSaveFeedbackEl) {
       keybindSaveFeedbackEl.style.color = "#4ade80";
@@ -370,11 +379,11 @@ function renderKeybindUI() {
         sources.push("Keyboard Eksternal");
       }
       keybindDeviceStatusEl.className = "keybind-device-status is-ready";
-      keybindDeviceStatusEl.textContent = `Perangkat terdeteksi: ${sources.join(" & ")}. Klik Simpan setelah remap.`;
+      keybindDeviceStatusEl.textContent = `Perangkat: ${sources.join(" & ")}. Klik Simpan setelah remap.`;
     } else {
       keybindDeviceStatusEl.className = "keybind-device-status is-locked";
       keybindDeviceStatusEl.textContent =
-        "Tidak ada controller/joystick/keyboard eksternal yang terdeteksi. Hubungkan perangkat lalu tekan salah satu tombolnya.";
+        "Hubungkan controller/joystick/keyboard eksternal lalu tekan tombolnya.";
     }
   } else {
     if (connectedGamepadsCount > 0) {
@@ -684,13 +693,19 @@ function renderPlayerSummary() {
     playerSummaryEl.textContent = "";
     return;
   }
+  if (isGuestUser || currentUser.isGuest) {
+    playerSummaryEl.textContent = `${currentUser.username} • Quick Login (Sementara)`;
+    return;
+  }
   playerSummaryEl.textContent = `${currentUser.username} • W:${currentUser.wins ?? 0} L:${currentUser.losses ?? 0} • DMG:${currentUser.totalDamage ?? 0}`;
 }
 
 function renderSettingsMenuInfo() {
   if (!settingsUserInfoEl) return;
   if (currentUser?.username) {
-    settingsUserInfoEl.textContent = `Akun aktif: ${currentUser.username}`;
+    settingsUserInfoEl.textContent = isGuestUser
+      ? `Sesi Guest: ${currentUser.username} (tanpa simpan progres)`
+      : `Akun aktif: ${currentUser.username}`;
   } else {
     settingsUserInfoEl.textContent = "Kelola pengaturan & sesi akun kamu";
   }
@@ -722,6 +737,7 @@ function triggerLogout() {
   interpolatedPlayers.clear();
   sendEvent("logout", {});
   currentUser = null;
+  isGuestUser = false;
   isAuthenticated = false;
   selfStatus = "selecting";
   setDarkOfflineBackdrop(false);
@@ -741,7 +757,7 @@ function syncOverlayPanels() {
   if (settingsPanel) settingsPanel.style.display = "none";
   if (keybindsPanel) keybindsPanel.style.display = "none";
 
-  if (recoveryPhase !== "none" && networkPanel) {
+  if (!isGuestUser && recoveryPhase !== "none" && networkPanel) {
     settingsView = "none";
     listeningAction = null;
     releaseAllInputs();
@@ -819,11 +835,19 @@ function syncOverlayPanels() {
 function applySelfStatus(statusPayload) {
   if (!statusPayload) return;
 
+  if (typeof statusPayload.isGuest === "boolean") {
+    isGuestUser = statusPayload.isGuest;
+  } else if (currentUser?.isGuest) {
+    isGuestUser = true;
+  }
+
   if (typeof statusPayload.authenticated === "boolean") {
     isAuthenticated = statusPayload.authenticated;
   }
 
-  if (!statusPayload.authenticated) {
+  if (isGuestUser) {
+    clearPersistedSession();
+  } else if (!statusPayload.authenticated) {
     clearPersistedSession();
     currentUser = null;
   } else if (statusPayload.id && statusPayload.resumeToken) {
@@ -874,6 +898,7 @@ function exitToDarkLoginScreen(errorMessage = "") {
   stopRecoveryLoop();
   clearPersistedSession();
   currentUser = null;
+  isGuestUser = false;
   isAuthenticated = false;
   settingsView = "none";
   listeningAction = null;
@@ -889,7 +914,7 @@ function exitToDarkLoginScreen(errorMessage = "") {
 }
 
 function attemptReconnectSocket() {
-  if (forcedDisconnect) return;
+  if (forcedDisconnect || isGuestUser) return;
   if (!navigator.onLine) return;
   if (
     socket &&
@@ -903,7 +928,16 @@ function attemptReconnectSocket() {
 
 function handleConnectionLost() {
   if (forcedDisconnect) {
+    isGuestUser = false;
     exitToDarkLoginScreen();
+    return;
+  }
+
+  if (isGuestUser) {
+    isGuestUser = false;
+    exitToDarkLoginScreen(
+      "Sesi Quick Login (Guest) langsung berakhir karena koneksi terputus."
+    );
     return;
   }
 
@@ -1035,7 +1069,7 @@ function pollGamepadInputs() {
             if (keybindSaveFeedbackEl) {
               keybindSaveFeedbackEl.style.color = "#fbbf24";
               keybindSaveFeedbackEl.textContent =
-                "Belum disimpan. Klik Simpan untuk mencatat ke database.";
+                "Belum disimpan. Klik Simpan untuk menerapkan.";
             }
             renderKeybindUI();
             return;
@@ -1060,7 +1094,7 @@ function pollGamepadInputs() {
             if (keybindSaveFeedbackEl) {
               keybindSaveFeedbackEl.style.color = "#fbbf24";
               keybindSaveFeedbackEl.textContent =
-                "Belum disimpan. Klik Simpan untuk mencatat ke database.";
+                "Belum disimpan. Klik Simpan untuk menerapkan.";
             }
             renderKeybindUI();
             return;
@@ -1120,6 +1154,20 @@ function updateMainLoop(now) {
 requestAnimationFrame(updateMainLoop);
 
 function setupAuthAndSelector() {
+  btnQuickLogin?.addEventListener("click", () => {
+    if (authErrorEl) authErrorEl.textContent = "";
+    if (!navigator.onLine || !socket || socket.readyState !== WebSocket.OPEN) {
+      setDarkOfflineBackdrop(true);
+      if (authErrorEl) {
+        authErrorEl.textContent = "Tidak tersambung ke jaringan.";
+      }
+      return;
+    }
+    forcedDisconnect = false;
+    clearPersistedSession();
+    sendEvent("quickLogin", {});
+  });
+
   const submitAuth = (eventName) => {
     if (!authUsernameInput || !authPasswordInput) return;
     if (authErrorEl) authErrorEl.textContent = "";
@@ -1187,7 +1235,7 @@ function setupAuthAndSelector() {
     if (keybindSaveFeedbackEl) {
       keybindSaveFeedbackEl.style.color = "#fbbf24";
       keybindSaveFeedbackEl.textContent =
-        "Direset ke default. Klik Simpan untuk mencatat ke database.";
+        "Direset ke default. Klik Simpan untuk menerapkan.";
     }
     renderKeybindUI();
   });
@@ -1351,7 +1399,7 @@ document.addEventListener("keydown", (e) => {
     if (keybindSaveFeedbackEl) {
       keybindSaveFeedbackEl.style.color = "#fbbf24";
       keybindSaveFeedbackEl.textContent =
-        "Belum disimpan. Klik Simpan untuk mencatat ke database.";
+        "Belum disimpan. Klik Simpan untuk menerapkan.";
     }
     renderKeybindUI();
     return;
@@ -1408,7 +1456,7 @@ window.addEventListener("offline", () => {
 });
 
 window.addEventListener("online", () => {
-  if (forcedDisconnect) return;
+  if (forcedDisconnect || isGuestUser) return;
   if (recoveryPhase !== "none") {
     updateNetworkCardUI(performance.now());
     attemptReconnectSocket();
@@ -1433,7 +1481,7 @@ function connect() {
   ws.addEventListener("open", () => {
     if (socket !== ws) return;
 
-    const wasMidRecovery = recoveryPhase !== "none";
+    const wasMidRecovery = !isGuestUser && recoveryPhase !== "none";
     lastPongAt = performance.now();
     setDarkOfflineBackdrop(false);
 
@@ -1449,6 +1497,7 @@ function connect() {
     } else {
       stopRecoveryLoop();
       isAuthenticated = false;
+      isGuestUser = false;
       currentUser = null;
       applySelfStatus({ status: "selecting", authenticated: false });
     }
@@ -1480,6 +1529,7 @@ function connect() {
       if (msg.data?.user) {
         currentUser = msg.data.user;
       }
+      isGuestUser = Boolean(currentUser?.isGuest);
       isAuthenticated = true;
       setDarkOfflineBackdrop(false);
       applyAccountKeybindsFromServer(msg.data?.keybinds);
@@ -1500,7 +1550,11 @@ function connect() {
     } else if (msg.event === "authSuccess") {
       stopRecoveryLoop();
       currentUser = msg.data?.user || null;
+      isGuestUser = Boolean(msg.data?.isGuest || currentUser?.isGuest);
       isAuthenticated = Boolean(currentUser);
+      if (isGuestUser) {
+        clearPersistedSession();
+      }
       setDarkOfflineBackdrop(false);
       applyAccountKeybindsFromServer(msg.data?.keybinds);
       if (authErrorEl) authErrorEl.textContent = "";
@@ -1517,6 +1571,7 @@ function connect() {
       draftKeybinds = createDefaultKeybindsClone();
       hasUnsavedKeybinds = false;
       currentUser = null;
+      isGuestUser = false;
       isAuthenticated = false;
       settingsView = "none";
       selfStatus = "selecting";
@@ -1532,6 +1587,7 @@ function connect() {
       draftKeybinds = createDefaultKeybindsClone();
       hasUnsavedKeybinds = false;
       currentUser = null;
+      isGuestUser = false;
       isAuthenticated = false;
       settingsView = "none";
       selfStatus = "selecting";
@@ -1546,7 +1602,7 @@ function connect() {
       }
       syncOverlayPanels();
     } else if (msg.event === "profileUpdate") {
-      if (msg.data?.user) {
+      if (msg.data?.user && !isGuestUser) {
         currentUser = msg.data.user;
         renderPlayerSummary();
         renderSettingsMenuInfo();
