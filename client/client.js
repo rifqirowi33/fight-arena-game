@@ -187,7 +187,6 @@ let lastPongAt = 0;
 let lastStatePayload = { players: [], combatEvents: [] };
 
 const interpolatedPlayers = new Map();
-const predictedSelfPos = { x: null, y: null, initialized: false };
 let lastFrameTime = performance.now();
 
 let socket = null;
@@ -203,17 +202,8 @@ const PING_STALE_TIMEOUT_MS = 8000;
 const RECONNECT_WINDOW_MS = 60000;
 const FINAL_DISCONNECT_PHASE_MS = 2000;
 const RECONNECT_RETRY_MS = 1000;
-const SMOOTHING_ALPHA = 0.55;
+const SMOOTHING_ALPHA = 0.25;
 const AXIS_DEADZONE = 0.55;
-
-const ARENA_BOUNDS = { minX: 36, maxX: 764, minY: 96, maxY: 584 };
-
-function clampArena(x, y) {
-  return {
-    x: Math.max(ARENA_BOUNDS.minX, Math.min(ARENA_BOUNDS.maxX, x)),
-    y: Math.max(ARENA_BOUNDS.minY, Math.min(ARENA_BOUNDS.maxY, y)),
-  };
-}
 
 function loadSavedSession() {
   try {
@@ -439,35 +429,11 @@ function syncTargetsFromServerPlayers(players) {
 
   for (let i = 0; i < players.length; i++) {
     const p = players[i];
-    if (!p || !p.id) continue;
+    if (!p || !p.id || p.id === selfId) continue;
     seenIds.add(p.id);
 
     const serverX = typeof p.position?.x === "number" ? p.position.x : 400;
     const serverY = typeof p.position?.y === "number" ? p.position.y : 300;
-
-    if (p.id === selfId) {
-      if (!predictedSelfPos.initialized || p.status !== "alive") {
-        predictedSelfPos.x = serverX;
-        predictedSelfPos.y = serverY;
-        predictedSelfPos.initialized = true;
-      } else {
-        const dx = serverX - predictedSelfPos.x;
-        const dy = serverY - predictedSelfPos.y;
-        const dist = Math.hypot(dx, dy);
-
-        if (dist > 90 || p.action === "hurt" || p.action === "death") {
-          predictedSelfPos.x = serverX;
-          predictedSelfPos.y = serverY;
-        } else if (dist > 1.0) {
-          const rttFactor = smoothRtt
-            ? Math.min(0.45, Math.max(0.18, 24 / (smoothRtt + 36)))
-            : 0.32;
-          predictedSelfPos.x += dx * rttFactor;
-          predictedSelfPos.y += dy * rttFactor;
-        }
-      }
-      continue;
-    }
 
     let entry = interpolatedPlayers.get(p.id);
     if (!entry) {
@@ -508,18 +474,9 @@ function stepSimulationAndRender(now) {
     return;
   }
 
-  const rttMs = smoothRtt ?? 60;
-  // Stabilkan laju interpolasi agar pergerakan tetap mulus tanpa jitter di jaringan lemah
-  const baseLerp = rttMs > 160 ? 0.28 : rttMs > 90 ? 0.36 : 0.45;
-  const lerpAlpha = 1 - Math.pow(1 - baseLerp, frameScale);
-
-  let xIn = 0;
-  if (inputs.left) xIn--;
-  if (inputs.right) xIn++;
-  let yIn = 0;
-  if (inputs.up) yIn--;
-  if (inputs.down) yIn++;
-
+  // Tanpa gerakan "licin": posisi pemain sendiri selalu presisi sesuai posisi server,
+  // dan pemain lain memakai smoothing cepat agar tidak mengambang/meluncur.
+  const lerpAlpha = 1 - Math.pow(1 - 0.65, frameScale);
   const sourcePlayers = lastStatePayload.players || [];
   const renderedPlayers = new Array(sourcePlayers.length);
 
@@ -531,40 +488,7 @@ function stepSimulationAndRender(now) {
     }
 
     if (p.id === selfId) {
-      if (!predictedSelfPos.initialized) {
-        predictedSelfPos.x = p.position.x;
-        predictedSelfPos.y = p.position.y;
-        predictedSelfPos.initialized = true;
-      }
-
-      const canPredictMove =
-        p.status === "alive" &&
-        !p.isCorpse &&
-        !p.isAfk &&
-        p.networkState === "online" &&
-        p.action === "none" &&
-        (xIn !== 0 || yIn !== 0);
-
-      if (canPredictMove) {
-        const moveX = p.stats?.swift ? 2.8 * (1 + p.stats.swift * 0.02) : 4.5;
-        const moveY = p.stats?.swift ? 1.9 * (1 + p.stats.swift * 0.02) : 3.2;
-        const surfMult = p.earthShieldActive ? 1.45 : 1;
-
-        const next = clampArena(
-          predictedSelfPos.x + xIn * moveX * surfMult * frameScale,
-          predictedSelfPos.y + yIn * moveY * surfMult * frameScale
-        );
-        predictedSelfPos.x = next.x;
-        predictedSelfPos.y = next.y;
-      }
-
-      renderedPlayers[i] = {
-        ...p,
-        position: {
-          x: Number(predictedSelfPos.x.toFixed(2)),
-          y: Number(predictedSelfPos.y.toFixed(2)),
-        },
-      };
+      renderedPlayers[i] = p;
       continue;
     }
 
@@ -576,7 +500,7 @@ function stepSimulationAndRender(now) {
 
     const dx = interp.targetX - interp.renderX;
     const dy = interp.targetY - interp.renderY;
-    if (Math.hypot(dx, dy) > 140) {
+    if (Math.hypot(dx, dy) > 80 || Math.hypot(dx, dy) < 0.5) {
       interp.renderX = interp.targetX;
       interp.renderY = interp.targetY;
     } else {
@@ -587,23 +511,17 @@ function stepSimulationAndRender(now) {
     renderedPlayers[i] = {
       ...p,
       position: {
-        x: Number(interp.renderX.toFixed(2)),
-        y: Number(interp.renderY.toFixed(2)),
+        x: Number(interp.renderX.toFixed(1)),
+        y: Number(interp.renderY.toFixed(1)),
       },
     };
   }
-
-  // Jaga tampilan ping stabil di sekitar 60ms saat koneksi aktif jika RTT terukur sedikit berfluktuasi
-  const displayLatency =
-    smoothRtt !== null
-      ? Math.round(Math.min(smoothRtt, 60 + Math.max(0, (smoothRtt - 60) * 0.25)))
-      : null;
 
   drawHandler.draw({
     players: renderedPlayers,
     combatEvents: lastStatePayload.combatEvents || [],
     selfId,
-    latency: displayLatency,
+    latency: smoothRtt !== null ? Math.round(smoothRtt) : null,
     rawLatency: rawRtt,
     isOffline: false,
   });
@@ -755,7 +673,6 @@ function returnToAuthScreen(message = "", darkOffline = false) {
   isGuestUser = false;
   isAuthenticated = false;
   selfStatus = "selecting";
-  predictedSelfPos.initialized = false;
   interpolatedPlayers.clear();
   lastStatePayload = { players: [], combatEvents: [] };
   setDarkOfflineBackdrop(darkOffline);
@@ -888,13 +805,9 @@ function applySelfStatus(statusPayload) {
     });
   }
 
-  const nextStatus = statusPayload.status || "selecting";
-  if (nextStatus !== selfStatus && nextStatus !== "alive") {
-    predictedSelfPos.initialized = false;
-  }
-  selfStatus = nextStatus;
+  selfStatus = statusPayload.status || "selecting";
 
-  if (nextStatus === "alive") {
+  if (selfStatus === "alive") {
     recoveryPhase = "none";
     reconnectStartedAt = null;
   }
@@ -904,7 +817,7 @@ function applySelfStatus(statusPayload) {
       performance.now() + Math.max(0, statusPayload.specialRemainingMs);
   }
 
-  if (nextStatus === "dead") {
+  if (selfStatus === "dead") {
     const rem = Math.max(0, statusPayload.respawnRemainingMs ?? 10000);
     respawnDeadline = performance.now() + rem;
   } else {
@@ -943,7 +856,6 @@ function handleConnectionLost() {
   }
 
   if (isGuestUser) {
-    // Sesi guest berakhir dan langsung kembali ke layar login aktif (bukan off/refresh)
     returnToAuthScreen(
       "Sesi Quick Login berakhir. Silakan Quick Login lagi atau login akun.",
       false

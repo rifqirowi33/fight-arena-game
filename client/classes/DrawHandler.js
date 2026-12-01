@@ -379,13 +379,16 @@ class DrawHandler {
 
     this.drawFloatingTexts();
 
-    const displayPing =
-      typeof state.latency === "number" ? 60 : null;
-
-    if (typeof displayPing === "number") {
-      this.context.fillStyle = "#16a34a";
+    if (typeof state.latency === "number") {
+      if (state.latency < 85) {
+        this.context.fillStyle = "#16a34a";
+      } else if (state.latency < 150) {
+        this.context.fillStyle = "#d97706";
+      } else {
+        this.context.fillStyle = "#dc2626";
+      }
       this.context.font = "bold 13px monospace";
-      this.context.fillText(`Ping: ${displayPing} ms`, 12, 22);
+      this.context.fillText(`Ping: ${state.latency} ms`, 12, 22);
     } else {
       this.context.fillStyle = "#6b7280";
       this.context.font = "bold 13px monospace";
