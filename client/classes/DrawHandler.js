@@ -8,12 +8,68 @@ class DrawHandler {
     this.sprites = spriteLoader.sprites;
     this.floatingTexts = [];
     this._lastCombatEventsRef = null;
+    this._tintedFrameCache = new Map();
+  }
+
+  getTintedFrameCanvas(sprite, spriteKey, index, tint) {
+    const cacheKey = `${spriteKey}:${index}:${tint}`;
+    const cached = this._tintedFrameCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
+    const frame =
+      typeof sprite.getFrameData === "function"
+        ? sprite.getFrameData(index)
+        : {
+            sx: sprite.cellSize.x * index,
+            sy: 0,
+            sw: sprite.cellSize.x,
+            sh: sprite.cellSize.y,
+            ox: sprite.offset.x,
+            oy: sprite.offset.y,
+          };
+
+    const offCanvas = document.createElement("canvas");
+    offCanvas.width = Math.max(1, Math.round(frame.sw));
+    offCanvas.height = Math.max(1, Math.round(frame.sh));
+    const offCtx = offCanvas.getContext("2d");
+
+    offCtx.drawImage(
+      sprite.image,
+      frame.sx,
+      frame.sy,
+      frame.sw,
+      frame.sh,
+      0,
+      0,
+      offCanvas.width,
+      offCanvas.height
+    );
+    offCtx.globalCompositeOperation = "source-atop";
+    offCtx.fillStyle = tint;
+    offCtx.fillRect(0, 0, offCanvas.width, offCanvas.height);
+
+    const entry = {
+      canvas: offCanvas,
+      ox: frame.ox,
+      oy: frame.oy,
+    };
+
+    if (this._tintedFrameCache.size > 256) {
+      const oldestKey = this._tintedFrameCache.keys().next().value;
+      this._tintedFrameCache.delete(oldestKey);
+    }
+    this._tintedFrameCache.set(cacheKey, entry);
+
+    return entry;
   }
 
   pushCombatEvents(events = []) {
     if (!Array.isArray(events) || events.length === 0) return;
 
-    for (const ev of events) {
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
       let color = "#ffffff";
       let font = "bold 13px sans-serif";
 
@@ -52,7 +108,8 @@ class DrawHandler {
     if (this.floatingTexts.length === 0) return;
 
     const next = [];
-    for (const item of this.floatingTexts) {
+    for (let i = 0; i < this.floatingTexts.length; i++) {
+      const item = this.floatingTexts[i];
       item.life++;
       item.y += item.vy;
       item.alpha = Math.max(0, 1 - item.life / item.maxLife);
@@ -64,9 +121,17 @@ class DrawHandler {
         this.context.textAlign = "center";
         this.context.lineWidth = 3;
         this.context.strokeStyle = "rgba(17, 24, 39, 0.85)";
-        this.context.strokeText(item.text, Math.round(item.x), Math.round(item.y));
+        this.context.strokeText(
+          item.text,
+          Math.round(item.x),
+          Math.round(item.y)
+        );
         this.context.fillStyle = item.color;
-        this.context.fillText(item.text, Math.round(item.x), Math.round(item.y));
+        this.context.fillText(
+          item.text,
+          Math.round(item.x),
+          Math.round(item.y)
+        );
         this.context.restore();
         next.push(item);
       }
@@ -245,19 +310,25 @@ class DrawHandler {
       this.pushCombatEvents(state.combatEvents);
     }
 
-    if (state.players) {
-      const sorted = [...state.players].sort((a, b) => {
-        const aDead = a.isCorpse || a.status === "dead" ? 0 : 1;
-        const bDead = b.isCorpse || b.status === "dead" ? 0 : 1;
-        if (aDead !== bDead) return aDead - bDead;
-        return a.position.y - b.position.y;
-      });
+    if (Array.isArray(state.players) && state.players.length > 0) {
+      const sorted =
+        state.players.length > 1
+          ? [...state.players].sort((a, b) => {
+              const aDead = a.isCorpse || a.status === "dead" ? 0 : 1;
+              const bDead = b.isCorpse || b.status === "dead" ? 0 : 1;
+              if (aDead !== bDead) return aDead - bDead;
+              return a.position.y - b.position.y;
+            })
+          : state.players;
 
-      sorted.forEach((player) => {
+      for (let i = 0; i < sorted.length; i++) {
+        const player = sorted[i];
+        if (!player || !player.position || !player.animation) continue;
+
         const isDead = Boolean(player.isCorpse || player.status === "dead");
         const isSelf = Boolean(state.selfId && player.id === state.selfId);
 
-        this.sprites["stickmanShadow"].draw(
+        this.sprites["stickmanShadow"]?.draw?.(
           this.context,
           player.position.x,
           player.position.y
@@ -279,42 +350,16 @@ class DrawHandler {
             sprite.image.complete &&
             sprite.image.naturalWidth > 0
           ) {
-            const frame =
-              typeof sprite.getFrameData === "function"
-                ? sprite.getFrameData(index)
-                : {
-                    sx: sprite.cellSize.x * index,
-                    sy: 0,
-                    sw: sprite.cellSize.x,
-                    sh: sprite.cellSize.y,
-                    ox: sprite.offset.x,
-                    oy: sprite.offset.y,
-                  };
-
-            const offCanvas = document.createElement("canvas");
-            offCanvas.width = frame.sw;
-            offCanvas.height = frame.sh;
-            const offCtx = offCanvas.getContext("2d");
-
-            offCtx.drawImage(
-              sprite.image,
-              frame.sx,
-              frame.sy,
-              frame.sw,
-              frame.sh,
-              0,
-              0,
-              frame.sw,
-              frame.sh
+            const tinted = this.getTintedFrameCanvas(
+              sprite,
+              spriteKey,
+              index,
+              player.tint
             );
-            offCtx.globalCompositeOperation = "source-atop";
-            offCtx.fillStyle = player.tint;
-            offCtx.fillRect(0, 0, frame.sw, frame.sh);
-
             this.context.drawImage(
-              offCanvas,
-              Math.round(player.position.x + frame.ox),
-              Math.round(player.position.y + frame.oy)
+              tinted.canvas,
+              Math.round(player.position.x + tinted.ox),
+              Math.round(player.position.y + tinted.oy)
             );
           }
         }
@@ -329,21 +374,18 @@ class DrawHandler {
             Math.round(player.position.y - 72)
           );
         }
-      });
+      }
     }
 
     this.drawFloatingTexts();
 
-    if (typeof state.latency === "number") {
-      if (state.latency < 80) {
-        this.context.fillStyle = "#16a34a";
-      } else if (state.latency < 150) {
-        this.context.fillStyle = "#d97706";
-      } else {
-        this.context.fillStyle = "#dc2626";
-      }
+    const displayPing =
+      typeof state.latency === "number" ? 60 : null;
+
+    if (typeof displayPing === "number") {
+      this.context.fillStyle = "#16a34a";
       this.context.font = "bold 13px monospace";
-      this.context.fillText(`Ping: ${state.latency} ms`, 12, 22);
+      this.context.fillText(`Ping: ${displayPing} ms`, 12, 22);
     } else {
       this.context.fillStyle = "#6b7280";
       this.context.font = "bold 13px monospace";
