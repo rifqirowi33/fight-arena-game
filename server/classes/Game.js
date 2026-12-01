@@ -349,8 +349,11 @@ class Game {
 
     switch (msg.event) {
       case "quickLogin": {
-        const player = this.players[id];
-        if (!player) return;
+        let player = this.players[id];
+        if (!player) {
+          player = new Player(this, id, this.arena);
+          this.players[id] = player;
+        }
 
         if (player.isGuest) {
           this.releaseGuestUsernameForPlayer(player);

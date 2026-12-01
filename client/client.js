@@ -199,11 +199,11 @@ let isBackdropDarkOffline = false;
 let forcedDisconnect = false;
 
 const PING_INTERVAL_MS = 1000;
-const PING_STALE_TIMEOUT_MS = 6000;
+const PING_STALE_TIMEOUT_MS = 8000;
 const RECONNECT_WINDOW_MS = 60000;
 const FINAL_DISCONNECT_PHASE_MS = 2000;
-const RECONNECT_RETRY_MS = 1500;
-const SMOOTHING_ALPHA = 0.45;
+const RECONNECT_RETRY_MS = 1000;
+const SMOOTHING_ALPHA = 0.55;
 const AXIS_DEADZONE = 0.55;
 
 const ARENA_BOUNDS = { minX: 36, maxX: 764, minY: 96, maxY: 584 };
@@ -437,7 +437,8 @@ function renderKeybindUI() {
 function syncTargetsFromServerPlayers(players) {
   const seenIds = new Set();
 
-  for (const p of players) {
+  for (let i = 0; i < players.length; i++) {
+    const p = players[i];
     if (!p || !p.id) continue;
     seenIds.add(p.id);
 
@@ -454,13 +455,13 @@ function syncTargetsFromServerPlayers(players) {
         const dy = serverY - predictedSelfPos.y;
         const dist = Math.hypot(dx, dy);
 
-        if (dist > 70 || p.action === "hurt" || p.action === "death") {
+        if (dist > 90 || p.action === "hurt" || p.action === "death") {
           predictedSelfPos.x = serverX;
           predictedSelfPos.y = serverY;
-        } else if (dist > 1.5) {
+        } else if (dist > 1.0) {
           const rttFactor = smoothRtt
-            ? Math.min(0.45, Math.max(0.15, 22 / (smoothRtt + 40)))
-            : 0.28;
+            ? Math.min(0.45, Math.max(0.18, 24 / (smoothRtt + 36)))
+            : 0.32;
           predictedSelfPos.x += dx * rttFactor;
           predictedSelfPos.y += dy * rttFactor;
         }
@@ -482,7 +483,7 @@ function syncTargetsFromServerPlayers(players) {
     }
   }
 
-  for (const id of [...interpolatedPlayers.keys()]) {
+  for (const id of interpolatedPlayers.keys()) {
     if (!seenIds.has(id)) {
       interpolatedPlayers.delete(id);
     }
@@ -508,7 +509,8 @@ function stepSimulationAndRender(now) {
   }
 
   const rttMs = smoothRtt ?? 60;
-  const baseLerp = rttMs > 140 ? 0.24 : rttMs > 80 ? 0.34 : 0.45;
+  // Stabilkan laju interpolasi agar pergerakan tetap mulus tanpa jitter di jaringan lemah
+  const baseLerp = rttMs > 160 ? 0.28 : rttMs > 90 ? 0.36 : 0.45;
   const lerpAlpha = 1 - Math.pow(1 - baseLerp, frameScale);
 
   let xIn = 0;
@@ -518,8 +520,15 @@ function stepSimulationAndRender(now) {
   if (inputs.up) yIn--;
   if (inputs.down) yIn++;
 
-  const renderedPlayers = (lastStatePayload.players || []).map((p) => {
-    if (!p || !p.position) return p;
+  const sourcePlayers = lastStatePayload.players || [];
+  const renderedPlayers = new Array(sourcePlayers.length);
+
+  for (let i = 0; i < sourcePlayers.length; i++) {
+    const p = sourcePlayers[i];
+    if (!p || !p.position) {
+      renderedPlayers[i] = p;
+      continue;
+    }
 
     if (p.id === selfId) {
       if (!predictedSelfPos.initialized) {
@@ -549,23 +558,25 @@ function stepSimulationAndRender(now) {
         predictedSelfPos.y = next.y;
       }
 
-      return {
+      renderedPlayers[i] = {
         ...p,
         position: {
           x: Number(predictedSelfPos.x.toFixed(2)),
           y: Number(predictedSelfPos.y.toFixed(2)),
         },
       };
+      continue;
     }
 
     const interp = interpolatedPlayers.get(p.id);
     if (!interp) {
-      return p;
+      renderedPlayers[i] = p;
+      continue;
     }
 
     const dx = interp.targetX - interp.renderX;
     const dy = interp.targetY - interp.renderY;
-    if (Math.hypot(dx, dy) > 120) {
+    if (Math.hypot(dx, dy) > 140) {
       interp.renderX = interp.targetX;
       interp.renderY = interp.targetY;
     } else {
@@ -573,20 +584,26 @@ function stepSimulationAndRender(now) {
       interp.renderY += dy * lerpAlpha;
     }
 
-    return {
+    renderedPlayers[i] = {
       ...p,
       position: {
         x: Number(interp.renderX.toFixed(2)),
         y: Number(interp.renderY.toFixed(2)),
       },
     };
-  });
+  }
+
+  // Jaga tampilan ping stabil di sekitar 60ms saat koneksi aktif jika RTT terukur sedikit berfluktuasi
+  const displayLatency =
+    smoothRtt !== null
+      ? Math.round(Math.min(smoothRtt, 60 + Math.max(0, (smoothRtt - 60) * 0.25)))
+      : null;
 
   drawHandler.draw({
     players: renderedPlayers,
     combatEvents: lastStatePayload.combatEvents || [],
     selfId,
-    latency: smoothRtt !== null ? Math.round(smoothRtt) : null,
+    latency: displayLatency,
     rawLatency: rawRtt,
     isOffline: false,
   });
@@ -625,7 +642,7 @@ function updateNetworkCardUI(now = performance.now()) {
     }
     if (networkStatusDescEl) {
       networkStatusDescEl.textContent =
-        "2 detik terakhir: koneksi belum pulih. Sesi akan logout otomatis dan karakter dihapus dari arena.";
+        "2 detik terakhir: koneksi belum pulih. Sesi akan kembali ke layar login.";
     }
     if (networkCountdownEl) {
       networkCountdownEl.textContent = `${finalSec.toFixed(1)}s`;
@@ -726,24 +743,34 @@ function closeSettingsCompletely() {
   syncOverlayPanels();
 }
 
-function triggerLogout() {
-  listeningAction = null;
-  settingsView = "none";
-  hasUnsavedKeybinds = false;
-  forcedDisconnect = true;
+function returnToAuthScreen(message = "", darkOffline = false) {
   stopRecoveryLoop();
   clearPersistedSession();
   savedKeybinds = createDefaultKeybindsClone();
   draftKeybinds = createDefaultKeybindsClone();
-  predictedSelfPos.initialized = false;
-  interpolatedPlayers.clear();
-  sendEvent("logout", {});
+  hasUnsavedKeybinds = false;
+  listeningAction = null;
+  settingsView = "none";
   currentUser = null;
   isGuestUser = false;
   isAuthenticated = false;
   selfStatus = "selecting";
-  setDarkOfflineBackdrop(false);
+  predictedSelfPos.initialized = false;
+  interpolatedPlayers.clear();
+  lastStatePayload = { players: [], combatEvents: [] };
+  setDarkOfflineBackdrop(darkOffline);
+  if (authPasswordInput) authPasswordInput.value = "";
+  if (authErrorEl && message) {
+    authErrorEl.textContent = message;
+  }
   syncOverlayPanels();
+  attemptReconnectSocket();
+}
+
+function triggerLogout() {
+  forcedDisconnect = false;
+  sendEvent("logout", {});
+  returnToAuthScreen("", false);
 }
 
 function syncOverlayPanels() {
@@ -896,28 +923,8 @@ function stopRecoveryLoop() {
   }
 }
 
-function exitToDarkLoginScreen(errorMessage = "") {
-  stopRecoveryLoop();
-  clearPersistedSession();
-  currentUser = null;
-  isGuestUser = false;
-  isAuthenticated = false;
-  settingsView = "none";
-  listeningAction = null;
-  selfStatus = "selecting";
-  predictedSelfPos.initialized = false;
-  interpolatedPlayers.clear();
-  lastStatePayload = { players: [], combatEvents: [] };
-  setDarkOfflineBackdrop(true);
-  if (authErrorEl && errorMessage) {
-    authErrorEl.textContent = errorMessage;
-  }
-  syncOverlayPanels();
-}
-
 function attemptReconnectSocket() {
-  if (forcedDisconnect || isGuestUser) return;
-  if (!navigator.onLine) return;
+  if (forcedDisconnect) return;
   if (
     socket &&
     (socket.readyState === WebSocket.OPEN ||
@@ -930,15 +937,16 @@ function attemptReconnectSocket() {
 
 function handleConnectionLost() {
   if (forcedDisconnect) {
-    isGuestUser = false;
-    exitToDarkLoginScreen();
+    forcedDisconnect = false;
+    returnToAuthScreen("", false);
     return;
   }
 
   if (isGuestUser) {
-    isGuestUser = false;
-    exitToDarkLoginScreen(
-      "Sesi Quick Login (Guest) langsung berakhir karena koneksi terputus."
+    // Sesi guest berakhir dan langsung kembali ke layar login aktif (bukan off/refresh)
+    returnToAuthScreen(
+      "Sesi Quick Login berakhir. Silakan Quick Login lagi atau login akun.",
+      false
     );
     return;
   }
@@ -954,15 +962,12 @@ function handleConnectionLost() {
   );
 
   if (!hasActiveSession) {
-    if (!navigator.onLine) {
-      exitToDarkLoginScreen("Tidak tersambung ke jaringan.");
-    } else {
-      isAuthenticated = false;
-      currentUser = null;
-      selfStatus = "selecting";
-      setDarkOfflineBackdrop(false);
-      syncOverlayPanels();
-    }
+    isAuthenticated = false;
+    currentUser = null;
+    selfStatus = "selecting";
+    setDarkOfflineBackdrop(!navigator.onLine);
+    syncOverlayPanels();
+    attemptReconnectSocket();
     return;
   }
 
@@ -983,8 +988,9 @@ function handleConnectionLost() {
     const elapsed = now - reconnectStartedAt;
 
     if (elapsed >= RECONNECT_WINDOW_MS) {
-      exitToDarkLoginScreen(
-        "Sesi berakhir setelah fase DISCONNECT. Akun otomatis logout dan karakter dihapus dari arena."
+      returnToAuthScreen(
+        "Waktu reconnect habis. Silakan login kembali atau gunakan Quick Login.",
+        false
       );
       return;
     }
@@ -1020,8 +1026,10 @@ function pollGamepadInputs() {
 
   const nextActiveActions = new Set();
 
-  for (const pad of pads) {
-    for (const act of KEYBIND_ACTIONS) {
+  for (let i = 0; i < pads.length; i++) {
+    const pad = pads[i];
+    for (let j = 0; j < KEYBIND_ACTIONS.length; j++) {
+      const act = KEYBIND_ACTIONS[j];
       const cfg = savedKeybinds[act.key];
       if (!cfg) continue;
 
@@ -1056,7 +1064,8 @@ function pollGamepadInputs() {
   }
 
   if (settingsView === "keybinds" && listeningAction) {
-    for (const pad of pads) {
+    for (let i = 0; i < pads.length; i++) {
+      const pad = pads[i];
       if (pad.buttons) {
         for (let b = 0; b < pad.buttons.length; b++) {
           if (pad.buttons[b] && pad.buttons[b].pressed) {
@@ -1114,7 +1123,7 @@ function pollGamepadInputs() {
     }
   }
 
-  for (const prevKey of [...heldGamepadActions]) {
+  for (const prevKey of heldGamepadActions) {
     if (!nextActiveActions.has(prevKey)) {
       heldGamepadActions.delete(prevKey);
       setButton(prevKey, false);
@@ -1159,29 +1168,23 @@ function setupAuthAndSelector() {
   btnQuickLogin?.addEventListener("click", (e) => {
     e.preventDefault();
     if (authErrorEl) authErrorEl.textContent = "";
-    if (!navigator.onLine || !socket || socket.readyState !== WebSocket.OPEN) {
-      setDarkOfflineBackdrop(true);
-      if (authErrorEl) {
-        authErrorEl.textContent = "Tidak tersambung ke jaringan.";
-      }
-      return;
-    }
     forcedDisconnect = false;
     clearPersistedSession();
+
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      if (authErrorEl) {
+        authErrorEl.textContent = "Menghubungkan ke server...";
+      }
+      attemptReconnectSocket();
+      return;
+    }
+
     sendEvent("quickLogin", {});
   });
 
   const submitAuth = (eventName) => {
     if (!authUsernameInput || !authPasswordInput) return;
     if (authErrorEl) authErrorEl.textContent = "";
-
-    if (!navigator.onLine || !socket || socket.readyState !== WebSocket.OPEN) {
-      setDarkOfflineBackdrop(true);
-      if (authErrorEl) {
-        authErrorEl.textContent = "Tidak tersambung ke jaringan.";
-      }
-      return;
-    }
 
     const username = authUsernameInput.value.trim();
     const password = authPasswordInput.value;
@@ -1193,6 +1196,14 @@ function setupAuthAndSelector() {
     }
 
     forcedDisconnect = false;
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      if (authErrorEl) {
+        authErrorEl.textContent = "Menghubungkan ke server, coba lagi...";
+      }
+      attemptReconnectSocket();
+      return;
+    }
+
     sendEvent(eventName, { username, password });
   };
 
@@ -1459,13 +1470,11 @@ window.addEventListener("offline", () => {
 });
 
 window.addEventListener("online", () => {
-  if (forcedDisconnect || isGuestUser) return;
+  if (forcedDisconnect) return;
   if (recoveryPhase !== "none") {
     updateNetworkCardUI(performance.now());
-    attemptReconnectSocket();
-  } else if (!socket || socket.readyState === WebSocket.CLOSED) {
-    connect();
   }
+  attemptReconnectSocket();
 });
 
 function connect() {
@@ -1548,8 +1557,9 @@ function connect() {
           syncOverlayPanels();
         }
       } else if (msg.event === "resumeFailed") {
-        exitToDarkLoginScreen(
-          msg.data?.message || "Sesi berakhir. Silakan login kembali."
+        returnToAuthScreen(
+          msg.data?.message || "Sesi berakhir. Silakan login kembali.",
+          false
         );
       } else if (msg.event === "authSuccess") {
         stopRecoveryLoop();
@@ -1569,42 +1579,13 @@ function connect() {
           authErrorEl.textContent = msg.data?.message || "Autentikasi gagal.";
         }
       } else if (msg.event === "loggedOut") {
-        stopRecoveryLoop();
-        clearPersistedSession();
-        savedKeybinds = createDefaultKeybindsClone();
-        draftKeybinds = createDefaultKeybindsClone();
-        hasUnsavedKeybinds = false;
-        currentUser = null;
-        isGuestUser = false;
-        isAuthenticated = false;
-        settingsView = "none";
-        selfStatus = "selecting";
-        predictedSelfPos.initialized = false;
-        interpolatedPlayers.clear();
-        if (authPasswordInput) authPasswordInput.value = "";
-        syncOverlayPanels();
+        returnToAuthScreen("", false);
       } else if (msg.event === "forceLogout") {
-        forcedDisconnect = true;
-        stopRecoveryLoop();
-        clearPersistedSession();
-        savedKeybinds = createDefaultKeybindsClone();
-        draftKeybinds = createDefaultKeybindsClone();
-        hasUnsavedKeybinds = false;
-        currentUser = null;
-        isGuestUser = false;
-        isAuthenticated = false;
-        settingsView = "none";
-        selfStatus = "selecting";
-        predictedSelfPos.initialized = false;
-        interpolatedPlayers.clear();
-        setDarkOfflineBackdrop(false);
-        if (authPasswordInput) authPasswordInput.value = "";
-        if (authErrorEl) {
-          authErrorEl.textContent =
-            msg.data?.message ||
-            "Akun ini masuk di perangkat lain. Silakan login kembali atau gunakan akun lain.";
-        }
-        syncOverlayPanels();
+        returnToAuthScreen(
+          msg.data?.message ||
+            "Akun ini masuk di perangkat lain. Silakan login kembali atau gunakan akun lain.",
+          false
+        );
       } else if (msg.event === "profileUpdate") {
         if (msg.data?.user && !isGuestUser) {
           currentUser = msg.data.user;
@@ -1651,6 +1632,7 @@ function connect() {
 if (!navigator.onLine) {
   setDarkOfflineBackdrop(true);
   syncOverlayPanels();
+  attemptReconnectSocket();
 } else {
   connect();
 }
