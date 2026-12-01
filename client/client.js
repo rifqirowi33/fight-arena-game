@@ -187,6 +187,7 @@ let lastPongAt = 0;
 let lastStatePayload = { players: [], combatEvents: [] };
 
 const interpolatedPlayers = new Map();
+const renderedPlayersBuffer = [];
 let lastFrameTime = performance.now();
 
 let socket = null;
@@ -429,10 +430,14 @@ const interpolatedSelf = {
   renderY: null,
   targetX: null,
   targetY: null,
+  velX: 0,
+  velY: 0,
+  lastTargetAt: 0,
   initialized: false,
 };
 
 function syncTargetsFromServerPlayers(players) {
+  const now = performance.now();
   const seenIds = new Set();
 
   for (let i = 0; i < players.length; i++) {
@@ -443,15 +448,41 @@ function syncTargetsFromServerPlayers(players) {
     const serverY = typeof p.position?.y === "number" ? p.position.y : 300;
 
     if (p.id === selfId) {
-      if (!interpolatedSelf.initialized || p.status !== "alive") {
+      if (
+        !interpolatedSelf.initialized ||
+        p.status !== "alive" ||
+        p.action === "hurt" ||
+        p.action === "death"
+      ) {
         interpolatedSelf.renderX = serverX;
         interpolatedSelf.renderY = serverY;
         interpolatedSelf.targetX = serverX;
         interpolatedSelf.targetY = serverY;
+        interpolatedSelf.velX = 0;
+        interpolatedSelf.velY = 0;
+        interpolatedSelf.lastTargetAt = now;
         interpolatedSelf.initialized = true;
       } else {
+        const dtPacketSec =
+          interpolatedSelf.lastTargetAt > 0
+            ? Math.min(0.12, Math.max(0.008, (now - interpolatedSelf.lastTargetAt) / 1000))
+            : 1 / 60;
+        const stepDx = serverX - interpolatedSelf.targetX;
+        const stepDy = serverY - interpolatedSelf.targetY;
+
+        if (Math.hypot(stepDx, stepDy) <= 180) {
+          const instVx = stepDx / dtPacketSec;
+          const instVy = stepDy / dtPacketSec;
+          interpolatedSelf.velX = interpolatedSelf.velX * 0.45 + instVx * 0.55;
+          interpolatedSelf.velY = interpolatedSelf.velY * 0.45 + instVy * 0.55;
+        } else {
+          interpolatedSelf.velX = 0;
+          interpolatedSelf.velY = 0;
+        }
+
         interpolatedSelf.targetX = serverX;
         interpolatedSelf.targetY = serverY;
+        interpolatedSelf.lastTargetAt = now;
       }
       continue;
     }
@@ -465,6 +496,7 @@ function syncTargetsFromServerPlayers(players) {
         renderY: serverY,
         targetX: serverX,
         targetY: serverY,
+        posObj: { x: serverX, y: serverY },
       });
     } else {
       entry.targetX = serverX;
@@ -496,20 +528,20 @@ function stepSimulationAndRender(now) {
     return;
   }
 
-  // Follow rate tinggi untuk YOU agar gesit & tidak licin, namun meredam "ngeblink" saat swift tinggi
-  const selfFollowRate = 42;
+  // Stabilisasi gerakan YOU saat swift tinggi: tidak licin tapi meredam lompatan antar paket
+  const selfFollowRate = 30;
   const selfAlpha = 1 - Math.exp(-selfFollowRate * dtSec);
 
   const remoteFollowRate = 24;
   const remoteAlpha = 1 - Math.exp(-remoteFollowRate * dtSec);
 
   const sourcePlayers = lastStatePayload.players || [];
-  const renderedPlayers = new Array(sourcePlayers.length);
+  renderedPlayersBuffer.length = 0;
 
   for (let i = 0; i < sourcePlayers.length; i++) {
     const p = sourcePlayers[i];
     if (!p || !p.position) {
-      renderedPlayers[i] = p;
+      renderedPlayersBuffer.push(p);
       continue;
     }
 
@@ -519,14 +551,32 @@ function stepSimulationAndRender(now) {
         interpolatedSelf.renderY = p.position.y;
         interpolatedSelf.targetX = p.position.x;
         interpolatedSelf.targetY = p.position.y;
+        interpolatedSelf.velX = 0;
+        interpolatedSelf.velY = 0;
+        interpolatedSelf.lastTargetAt = now;
         interpolatedSelf.initialized = true;
+      }
+
+      const sinceLastPacketMs =
+        interpolatedSelf.lastTargetAt > 0 ? now - interpolatedSelf.lastTargetAt : 0;
+
+      // Prediksi mikro hanya saat paket baru sempat tertahan > 18ms dan belum terlalu lama
+      if (
+        p.status === "alive" &&
+        p.action === "none" &&
+        sinceLastPacketMs > 18 &&
+        sinceLastPacketMs < 90
+      ) {
+        const leadScale = Math.min(0.55, (sinceLastPacketMs - 18) / 120);
+        interpolatedSelf.targetX += interpolatedSelf.velX * dtSec * leadScale;
+        interpolatedSelf.targetY += interpolatedSelf.velY * dtSec * leadScale;
       }
 
       const dx = interpolatedSelf.targetX - interpolatedSelf.renderX;
       const dy = interpolatedSelf.targetY - interpolatedSelf.renderY;
       const dist = Math.hypot(dx, dy);
 
-      if (dist > 260 || dist < 0.2) {
+      if (dist > 260 || dist < 0.15) {
         interpolatedSelf.renderX = interpolatedSelf.targetX;
         interpolatedSelf.renderY = interpolatedSelf.targetY;
       } else {
@@ -534,19 +584,23 @@ function stepSimulationAndRender(now) {
         interpolatedSelf.renderY += dy * selfAlpha;
       }
 
-      renderedPlayers[i] = {
+      if (!interpolatedSelf.posObj) {
+        interpolatedSelf.posObj = { x: interpolatedSelf.renderX, y: interpolatedSelf.renderY };
+      } else {
+        interpolatedSelf.posObj.x = interpolatedSelf.renderX;
+        interpolatedSelf.posObj.y = interpolatedSelf.renderY;
+      }
+
+      renderedPlayersBuffer.push({
         ...p,
-        position: {
-          x: interpolatedSelf.renderX,
-          y: interpolatedSelf.renderY,
-        },
-      };
+        position: interpolatedSelf.posObj,
+      });
       continue;
     }
 
     const interp = interpolatedPlayers.get(p.id);
     if (!interp) {
-      renderedPlayers[i] = p;
+      renderedPlayersBuffer.push(p);
       continue;
     }
 
@@ -554,7 +608,7 @@ function stepSimulationAndRender(now) {
     const dy = interp.targetY - interp.renderY;
     const dist = Math.hypot(dx, dy);
 
-    if (dist > 240 || dist < 0.25) {
+    if (dist > 240 || dist < 0.2) {
       interp.renderX = interp.targetX;
       interp.renderY = interp.targetY;
     } else {
@@ -562,17 +616,17 @@ function stepSimulationAndRender(now) {
       interp.renderY += dy * remoteAlpha;
     }
 
-    renderedPlayers[i] = {
+    interp.posObj.x = interp.renderX;
+    interp.posObj.y = interp.renderY;
+
+    renderedPlayersBuffer.push({
       ...p,
-      position: {
-        x: interp.renderX,
-        y: interp.renderY,
-      },
-    };
+      position: interp.posObj,
+    });
   }
 
   drawHandler.draw({
-    players: renderedPlayers,
+    players: renderedPlayersBuffer,
     combatEvents: lastStatePayload.combatEvents || [],
     selfId,
     latency: smoothRtt !== null ? Math.round(smoothRtt) : null,
@@ -727,6 +781,9 @@ function returnToAuthScreen(message = "", darkOffline = false) {
   isGuestUser = false;
   isAuthenticated = false;
   selfStatus = "selecting";
+  interpolatedSelf.initialized = false;
+  interpolatedSelf.velX = 0;
+  interpolatedSelf.velY = 0;
   interpolatedPlayers.clear();
   lastStatePayload = { players: [], combatEvents: [] };
   setDarkOfflineBackdrop(darkOffline);
@@ -859,7 +916,13 @@ function applySelfStatus(statusPayload) {
     });
   }
 
-  selfStatus = statusPayload.status || "selecting";
+  const nextStatus = statusPayload.status || "selecting";
+  if (nextStatus !== "alive") {
+    interpolatedSelf.initialized = false;
+    interpolatedSelf.velX = 0;
+    interpolatedSelf.velY = 0;
+  }
+  selfStatus = nextStatus;
 
   if (selfStatus === "alive") {
     recoveryPhase = "none";
