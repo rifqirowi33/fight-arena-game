@@ -460,7 +460,6 @@ function stepSimulationAndRender(now) {
   const rawDt = (now - lastFrameTime) / 1000;
   lastFrameTime = now;
   const dtSec = Math.min(0.05, Math.max(0.001, rawDt));
-  const frameScale = dtSec * 60;
 
   if (isBackdropDarkOffline) {
     drawHandler.draw({
@@ -474,9 +473,11 @@ function stepSimulationAndRender(now) {
     return;
   }
 
-  // Tanpa gerakan "licin": posisi pemain sendiri selalu presisi sesuai posisi server,
-  // dan pemain lain memakai smoothing cepat agar tidak mengambang/meluncur.
-  const lerpAlpha = 1 - Math.pow(1 - 0.65, frameScale);
+  // Responsif untuk karakter swift tinggi tanpa licin, serta meredam lonjakan paket sesaat
+  const followRate = 22;
+  const lerpAlpha = 1 - Math.exp(-followRate * dtSec);
+  const hardSnapThresholdPx = 220;
+
   const sourcePlayers = lastStatePayload.players || [];
   const renderedPlayers = new Array(sourcePlayers.length);
 
@@ -500,7 +501,9 @@ function stepSimulationAndRender(now) {
 
     const dx = interp.targetX - interp.renderX;
     const dy = interp.targetY - interp.renderY;
-    if (Math.hypot(dx, dy) > 80 || Math.hypot(dx, dy) < 0.5) {
+    const dist = Math.hypot(dx, dy);
+
+    if (dist > hardSnapThresholdPx || dist < 0.25) {
       interp.renderX = interp.targetX;
       interp.renderY = interp.targetY;
     } else {
@@ -511,8 +514,8 @@ function stepSimulationAndRender(now) {
     renderedPlayers[i] = {
       ...p,
       position: {
-        x: Number(interp.renderX.toFixed(1)),
-        y: Number(interp.renderY.toFixed(1)),
+        x: interp.renderX,
+        y: interp.renderY,
       },
     };
   }
