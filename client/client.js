@@ -163,7 +163,9 @@ const authPasswordInput = document.getElementById("auth-password");
 const authErrorEl = document.getElementById("auth-error");
 const btnLogin = document.getElementById("btn-login");
 const btnRegister = document.getElementById("btn-register");
-const btnQuickLogin = document.getElementById("btn-quick-login");
+const btnQuickLogin =
+  document.getElementById("btn-quick-login") ||
+  document.querySelector('[data-action="quick-login"], #quick-login-btn');
 const btnLogout = document.getElementById("btn-logout");
 const playerSummaryEl = document.getElementById("player-summary");
 
@@ -1154,7 +1156,8 @@ function updateMainLoop(now) {
 requestAnimationFrame(updateMainLoop);
 
 function setupAuthAndSelector() {
-  btnQuickLogin?.addEventListener("click", () => {
+  btnQuickLogin?.addEventListener("click", (e) => {
+    e.preventDefault();
     if (authErrorEl) authErrorEl.textContent = "";
     if (!navigator.onLine || !socket || socket.readyState !== WebSocket.OPEN) {
       setDarkOfflineBackdrop(true);
@@ -1519,116 +1522,120 @@ function connect() {
 
     if (!msg || typeof msg.event !== "string") return;
 
-    if (msg.event === "welcome") {
-      selfId = msg.data?.id || null;
-      if (recoveryPhase === "none" && msg.data?.self) {
-        applySelfStatus(msg.data.self);
-      }
-    } else if (msg.event === "sessionResumed") {
-      stopRecoveryLoop();
-      if (msg.data?.user) {
-        currentUser = msg.data.user;
-      }
-      isGuestUser = Boolean(currentUser?.isGuest);
-      isAuthenticated = true;
-      setDarkOfflineBackdrop(false);
-      applyAccountKeybindsFromServer(msg.data?.keybinds);
+    try {
+      if (msg.event === "welcome") {
+        selfId = msg.data?.id || null;
+        if (recoveryPhase === "none" && msg.data?.self) {
+          applySelfStatus(msg.data.self);
+        }
+      } else if (msg.event === "sessionResumed") {
+        stopRecoveryLoop();
+        if (msg.data?.user) {
+          currentUser = msg.data.user;
+        }
+        isGuestUser = Boolean(currentUser?.isGuest);
+        isAuthenticated = true;
+        setDarkOfflineBackdrop(false);
+        applyAccountKeybindsFromServer(msg.data?.keybinds);
 
-      const resumedSelf = msg.data?.self;
-      if (resumedSelf) {
-        applySelfStatus(resumedSelf);
-      } else if (savedSession?.status === "alive") {
-        selfStatus = "alive";
+        const resumedSelf = msg.data?.self;
+        if (resumedSelf) {
+          applySelfStatus(resumedSelf);
+        } else if (savedSession?.status === "alive") {
+          selfStatus = "alive";
+          syncOverlayPanels();
+        } else {
+          syncOverlayPanels();
+        }
+      } else if (msg.event === "resumeFailed") {
+        exitToDarkLoginScreen(
+          msg.data?.message || "Sesi berakhir. Silakan login kembali."
+        );
+      } else if (msg.event === "authSuccess") {
+        stopRecoveryLoop();
+        currentUser = msg.data?.user || null;
+        isGuestUser = Boolean(msg.data?.isGuest || currentUser?.isGuest);
+        isAuthenticated = Boolean(currentUser);
+        if (isGuestUser) {
+          clearPersistedSession();
+        }
+        setDarkOfflineBackdrop(false);
+        applyAccountKeybindsFromServer(msg.data?.keybinds);
+        if (authErrorEl) authErrorEl.textContent = "";
+        if (authPasswordInput) authPasswordInput.value = "";
         syncOverlayPanels();
-      } else {
-        syncOverlayPanels();
-      }
-    } else if (msg.event === "resumeFailed") {
-      exitToDarkLoginScreen(
-        msg.data?.message || "Sesi berakhir. Silakan login kembali."
-      );
-    } else if (msg.event === "authSuccess") {
-      stopRecoveryLoop();
-      currentUser = msg.data?.user || null;
-      isGuestUser = Boolean(msg.data?.isGuest || currentUser?.isGuest);
-      isAuthenticated = Boolean(currentUser);
-      if (isGuestUser) {
+      } else if (msg.event === "authError") {
+        if (authErrorEl) {
+          authErrorEl.textContent = msg.data?.message || "Autentikasi gagal.";
+        }
+      } else if (msg.event === "loggedOut") {
+        stopRecoveryLoop();
         clearPersistedSession();
+        savedKeybinds = createDefaultKeybindsClone();
+        draftKeybinds = createDefaultKeybindsClone();
+        hasUnsavedKeybinds = false;
+        currentUser = null;
+        isGuestUser = false;
+        isAuthenticated = false;
+        settingsView = "none";
+        selfStatus = "selecting";
+        predictedSelfPos.initialized = false;
+        interpolatedPlayers.clear();
+        if (authPasswordInput) authPasswordInput.value = "";
+        syncOverlayPanels();
+      } else if (msg.event === "forceLogout") {
+        forcedDisconnect = true;
+        stopRecoveryLoop();
+        clearPersistedSession();
+        savedKeybinds = createDefaultKeybindsClone();
+        draftKeybinds = createDefaultKeybindsClone();
+        hasUnsavedKeybinds = false;
+        currentUser = null;
+        isGuestUser = false;
+        isAuthenticated = false;
+        settingsView = "none";
+        selfStatus = "selecting";
+        predictedSelfPos.initialized = false;
+        interpolatedPlayers.clear();
+        setDarkOfflineBackdrop(false);
+        if (authPasswordInput) authPasswordInput.value = "";
+        if (authErrorEl) {
+          authErrorEl.textContent =
+            msg.data?.message ||
+            "Akun ini masuk di perangkat lain. Silakan login kembali atau gunakan akun lain.";
+        }
+        syncOverlayPanels();
+      } else if (msg.event === "profileUpdate") {
+        if (msg.data?.user && !isGuestUser) {
+          currentUser = msg.data.user;
+          renderPlayerSummary();
+          renderSettingsMenuInfo();
+        }
+      } else if (msg.event === "selfStatus") {
+        applySelfStatus(msg.data);
+      } else if (msg.event === "message") {
+        console.log(msg.data);
+      } else if (msg.event === "sendState") {
+        const state = msg.data || {};
+        const players = Array.isArray(state.players) ? state.players : [];
+        lastStatePayload = {
+          players,
+          combatEvents: Array.isArray(state.combatEvents) ? state.combatEvents : [],
+        };
+        syncTargetsFromServerPlayers(players);
+      } else if (msg.event === "pong") {
+        lastPongAt = performance.now();
+        if (typeof msg.data?.t === "number") {
+          const rtt = Math.max(0, performance.now() - msg.data.t);
+          rawRtt = Number(rtt.toFixed(1));
+          smoothRtt =
+            smoothRtt === null
+              ? rtt
+              : smoothRtt * (1 - SMOOTHING_ALPHA) + rtt * SMOOTHING_ALPHA;
+        }
       }
-      setDarkOfflineBackdrop(false);
-      applyAccountKeybindsFromServer(msg.data?.keybinds);
-      if (authErrorEl) authErrorEl.textContent = "";
-      if (authPasswordInput) authPasswordInput.value = "";
-      syncOverlayPanels();
-    } else if (msg.event === "authError") {
-      if (authErrorEl) {
-        authErrorEl.textContent = msg.data?.message || "Autentikasi gagal.";
-      }
-    } else if (msg.event === "loggedOut") {
-      stopRecoveryLoop();
-      clearPersistedSession();
-      savedKeybinds = createDefaultKeybindsClone();
-      draftKeybinds = createDefaultKeybindsClone();
-      hasUnsavedKeybinds = false;
-      currentUser = null;
-      isGuestUser = false;
-      isAuthenticated = false;
-      settingsView = "none";
-      selfStatus = "selecting";
-      predictedSelfPos.initialized = false;
-      interpolatedPlayers.clear();
-      if (authPasswordInput) authPasswordInput.value = "";
-      syncOverlayPanels();
-    } else if (msg.event === "forceLogout") {
-      forcedDisconnect = true;
-      stopRecoveryLoop();
-      clearPersistedSession();
-      savedKeybinds = createDefaultKeybindsClone();
-      draftKeybinds = createDefaultKeybindsClone();
-      hasUnsavedKeybinds = false;
-      currentUser = null;
-      isGuestUser = false;
-      isAuthenticated = false;
-      settingsView = "none";
-      selfStatus = "selecting";
-      predictedSelfPos.initialized = false;
-      interpolatedPlayers.clear();
-      setDarkOfflineBackdrop(false);
-      if (authPasswordInput) authPasswordInput.value = "";
-      if (authErrorEl) {
-        authErrorEl.textContent =
-          msg.data?.message ||
-          "Akun ini masuk di perangkat lain. Silakan login kembali atau gunakan akun lain.";
-      }
-      syncOverlayPanels();
-    } else if (msg.event === "profileUpdate") {
-      if (msg.data?.user && !isGuestUser) {
-        currentUser = msg.data.user;
-        renderPlayerSummary();
-        renderSettingsMenuInfo();
-      }
-    } else if (msg.event === "selfStatus") {
-      applySelfStatus(msg.data);
-    } else if (msg.event === "message") {
-      console.log(msg.data);
-    } else if (msg.event === "sendState") {
-      const state = msg.data || {};
-      const players = Array.isArray(state.players) ? state.players : [];
-      lastStatePayload = {
-        players,
-        combatEvents: Array.isArray(state.combatEvents) ? state.combatEvents : [],
-      };
-      syncTargetsFromServerPlayers(players);
-    } else if (msg.event === "pong") {
-      lastPongAt = performance.now();
-      if (typeof msg.data?.t === "number") {
-        const rtt = Math.max(0, performance.now() - msg.data.t);
-        rawRtt = Number(rtt.toFixed(1));
-        smoothRtt =
-          smoothRtt === null
-            ? rtt
-            : smoothRtt * (1 - SMOOTHING_ALPHA) + rtt * SMOOTHING_ALPHA;
-      }
+    } catch (err) {
+      console.error("Error handling WS message:", msg.event, err);
     }
   });
 
