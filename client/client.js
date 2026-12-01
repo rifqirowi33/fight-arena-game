@@ -424,16 +424,39 @@ function renderKeybindUI() {
   }
 }
 
+const interpolatedSelf = {
+  renderX: null,
+  renderY: null,
+  targetX: null,
+  targetY: null,
+  initialized: false,
+};
+
 function syncTargetsFromServerPlayers(players) {
   const seenIds = new Set();
 
   for (let i = 0; i < players.length; i++) {
     const p = players[i];
-    if (!p || !p.id || p.id === selfId) continue;
-    seenIds.add(p.id);
+    if (!p || !p.id) continue;
 
     const serverX = typeof p.position?.x === "number" ? p.position.x : 400;
     const serverY = typeof p.position?.y === "number" ? p.position.y : 300;
+
+    if (p.id === selfId) {
+      if (!interpolatedSelf.initialized || p.status !== "alive") {
+        interpolatedSelf.renderX = serverX;
+        interpolatedSelf.renderY = serverY;
+        interpolatedSelf.targetX = serverX;
+        interpolatedSelf.targetY = serverY;
+        interpolatedSelf.initialized = true;
+      } else {
+        interpolatedSelf.targetX = serverX;
+        interpolatedSelf.targetY = serverY;
+      }
+      continue;
+    }
+
+    seenIds.add(p.id);
 
     let entry = interpolatedPlayers.get(p.id);
     if (!entry) {
@@ -473,10 +496,12 @@ function stepSimulationAndRender(now) {
     return;
   }
 
-  // Responsif untuk karakter swift tinggi tanpa licin, serta meredam lonjakan paket sesaat
-  const followRate = 22;
-  const lerpAlpha = 1 - Math.exp(-followRate * dtSec);
-  const hardSnapThresholdPx = 220;
+  // Follow rate tinggi untuk YOU agar gesit & tidak licin, namun meredam "ngeblink" saat swift tinggi
+  const selfFollowRate = 42;
+  const selfAlpha = 1 - Math.exp(-selfFollowRate * dtSec);
+
+  const remoteFollowRate = 24;
+  const remoteAlpha = 1 - Math.exp(-remoteFollowRate * dtSec);
 
   const sourcePlayers = lastStatePayload.players || [];
   const renderedPlayers = new Array(sourcePlayers.length);
@@ -489,7 +514,33 @@ function stepSimulationAndRender(now) {
     }
 
     if (p.id === selfId) {
-      renderedPlayers[i] = p;
+      if (!interpolatedSelf.initialized) {
+        interpolatedSelf.renderX = p.position.x;
+        interpolatedSelf.renderY = p.position.y;
+        interpolatedSelf.targetX = p.position.x;
+        interpolatedSelf.targetY = p.position.y;
+        interpolatedSelf.initialized = true;
+      }
+
+      const dx = interpolatedSelf.targetX - interpolatedSelf.renderX;
+      const dy = interpolatedSelf.targetY - interpolatedSelf.renderY;
+      const dist = Math.hypot(dx, dy);
+
+      if (dist > 260 || dist < 0.2) {
+        interpolatedSelf.renderX = interpolatedSelf.targetX;
+        interpolatedSelf.renderY = interpolatedSelf.targetY;
+      } else {
+        interpolatedSelf.renderX += dx * selfAlpha;
+        interpolatedSelf.renderY += dy * selfAlpha;
+      }
+
+      renderedPlayers[i] = {
+        ...p,
+        position: {
+          x: interpolatedSelf.renderX,
+          y: interpolatedSelf.renderY,
+        },
+      };
       continue;
     }
 
@@ -503,12 +554,12 @@ function stepSimulationAndRender(now) {
     const dy = interp.targetY - interp.renderY;
     const dist = Math.hypot(dx, dy);
 
-    if (dist > hardSnapThresholdPx || dist < 0.25) {
+    if (dist > 240 || dist < 0.25) {
       interp.renderX = interp.targetX;
       interp.renderY = interp.targetY;
     } else {
-      interp.renderX += dx * lerpAlpha;
-      interp.renderY += dy * lerpAlpha;
+      interp.renderX += dx * remoteAlpha;
+      interp.renderY += dy * remoteAlpha;
     }
 
     renderedPlayers[i] = {
