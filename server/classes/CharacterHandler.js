@@ -185,13 +185,12 @@ class CharacterHandler {
   }
 
   resumeFromReconnect(newSocketId) {
-    const now = Date.now();
     this.id = newSocketId;
     this.networkState = NETWORK_STATE.ONLINE;
     this.connectionBannerLabel = "CONNECTED";
-    this.connectedBannerUntil = now + CONNECTED_BADGE_DURATION_MS;
+    this.connectedBannerUntil = Date.now() + CONNECTED_BADGE_DURATION_MS;
     this.input = {};
-    this.recordActivity(now);
+    this.recordActivity(Date.now());
   }
 
   getEffectivePower() {
@@ -273,7 +272,6 @@ class CharacterHandler {
 
   setAccount(account) {
     if (!account) return;
-    const now = Date.now();
     this.accountId = account.id;
     this.username = account.username;
     this.resumeToken = crypto.randomBytes(16).toString("hex");
@@ -285,13 +283,12 @@ class CharacterHandler {
     this.hasSelectedCharacter = false;
     this.unlimitedSession = false;
     this.isAfk = false;
-    this.lastActivityAt = now;
+    this.lastActivityAt = Date.now();
     this.hasDeathAnimation = false;
     this.status = PLAYER_STATUS.SELECTING;
   }
 
   setGuestAccount(username) {
-    const now = Date.now();
     this.accountId = null;
     this.username = username;
     this.resumeToken = null;
@@ -302,7 +299,7 @@ class CharacterHandler {
     this.hasSelectedCharacter = false;
     this.unlimitedSession = false;
     this.isAfk = false;
-    this.lastActivityAt = now;
+    this.lastActivityAt = Date.now();
     this.hasDeathAnimation = false;
     this.status = PLAYER_STATUS.SELECTING;
   }
@@ -507,9 +504,8 @@ class CharacterHandler {
   }
 
   triggerSpecialEffect(isRight = false) {
-    const now = Date.now();
     if (this.isStoneBruiser()) {
-      this.activateStoneBruiserShield(now);
+      this.activateStoneBruiserShield(Date.now());
       return;
     }
 
@@ -537,7 +533,7 @@ class CharacterHandler {
         powerBonus,
         guardBonus,
         swiftBonus,
-        expiresAt: now + durationMs,
+        expiresAt: Date.now() + durationMs,
       };
 
       this.recomputeDerivedStats(true);
@@ -600,14 +596,8 @@ class CharacterHandler {
     }
 
     const contact = this.getSurfContactData(xInput, yInput);
-    const candidates =
-      Array.isArray(this.game.alivePlayersCache) &&
-      this.game.alivePlayersCache.length > 0
-        ? this.game.alivePlayersCache
-        : Object.values(this.game.players || {});
 
-    for (let i = 0; i < candidates.length; i++) {
-      const target = candidates[i];
+    for (const target of Object.values(this.game.players || {})) {
       if (
         !target ||
         target.id === this.id ||
@@ -740,7 +730,6 @@ class CharacterHandler {
       return false;
     }
 
-    const now = Date.now();
     const preset =
       CHARACTER_ROSTER[characterId] || CHARACTER_ROSTER[DEFAULT_CHARACTER_ID];
 
@@ -799,7 +788,7 @@ class CharacterHandler {
     this.hasSelectedCharacter = true;
     this.unlimitedSession = true;
     this.isAfk = false;
-    this.lastActivityAt = now;
+    this.lastActivityAt = Date.now();
     this.status = PLAYER_STATUS.ALIVE;
     this.respawnEndTime = 0;
 
@@ -829,7 +818,9 @@ class CharacterHandler {
     this.clampPosition();
   }
 
-  update(now = Date.now()) {
+  update() {
+    const now = Date.now();
+
     if (
       this.connectionBannerLabel === "CONNECTED" &&
       now >= this.connectedBannerUntil
@@ -904,7 +895,9 @@ class CharacterHandler {
       }
     }
 
-    this.animation.update();
+    if (this.animation) {
+      this.animation.update();
+    }
 
     switch (this.action) {
       case actions.NONE: {
@@ -981,7 +974,7 @@ class CharacterHandler {
       }
 
       case actions.HURT:
-        if (this.animation.isDone) {
+        if (!this.animation || this.animation.isDone) {
           this.action = actions.NONE;
           this.animation = this.getIdleAnimation();
         }
@@ -990,7 +983,7 @@ class CharacterHandler {
       case actions.ATTACK.PUNCH:
       case actions.ATTACK.KICK:
       case actions.ATTACK.SPECIAL:
-        if (this.animation.isDone) {
+        if (!this.animation || this.animation.isDone) {
           this.action = actions.NONE;
           this.animation = this.getIdleAnimation();
         }
@@ -1005,15 +998,15 @@ class CharacterHandler {
     if (value) {
       this.recordActivity(Date.now());
     }
-    this.input[button] = value;
+    this.input[button] = Boolean(value);
   }
 
-  takeDamage(amount = 20, knockback = null, now = Date.now()) {
+  takeDamage(amount = 20, knockback = null) {
     if (this.status !== PLAYER_STATUS.ALIVE || this.isInvulnerableFromNetwork()) {
       return 0;
     }
 
-    if (this.isEarthShieldActive(now)) {
+    if (this.isEarthShieldActive()) {
       return 0;
     }
 
@@ -1029,7 +1022,7 @@ class CharacterHandler {
       this.idleRegenElapsedMs = 0;
       this.input = {};
       this.status = PLAYER_STATUS.DEAD;
-      this.respawnEndTime = now + RESPAWN_COOLDOWN_MS;
+      this.respawnEndTime = Date.now() + RESPAWN_COOLDOWN_MS;
 
       const hasDeath = Boolean(this.animations?.death && this.animations?.deathR);
       this.hasDeathAnimation = hasDeath;
@@ -1066,7 +1059,8 @@ class CharacterHandler {
     );
   }
 
-  getDrawInfo(now = Date.now()) {
+  getDrawInfo() {
+    const now = Date.now();
     const specialRemainingMs = Math.max(0, this.specialReadyAt - now);
     const shieldRemainingMs = Math.max(0, this.earthShieldUntil - now);
     const isCorpse = this.isCorpseVisible();
@@ -1109,7 +1103,8 @@ class CharacterHandler {
     };
   }
 
-  getSelfStatus(now = Date.now()) {
+  getSelfStatus() {
+    const now = Date.now();
     const remainingMs =
       this.status === PLAYER_STATUS.DEAD
         ? Math.max(0, this.respawnEndTime - now)

@@ -2,8 +2,8 @@ const path = require("path");
 const Game = require("./server/classes/Game");
 
 const PORT = Number(process.env.PORT) || 5000;
-const SIM_TICK_MS = 1000 / 60; // 60 Hz simulasi game
-const BROADCAST_TICK_MS = 1000 / 25; // 25 Hz broadcast state ke klien
+const SIM_TICK_MS = Math.floor(1000 / 60); // 60 Hz simulasi game
+const BROADCAST_TICK_MS = Math.floor(1000 / 25); // 25 Hz broadcast state ke klien
 const ROOT_DIR = path.resolve(__dirname);
 
 let game = null;
@@ -45,7 +45,6 @@ const server = Bun.serve({
     return new Response("Not Found", { status: 404 });
   },
   websocket: {
-    // Nonaktifkan per-message deflate agar paket kecil 25 Hz tidak menambah CPU latency
     perMessageDeflate: false,
     idleTimeout: 120,
     open(ws) {

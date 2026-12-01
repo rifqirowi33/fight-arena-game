@@ -73,12 +73,10 @@ class Game {
     this.server = server;
     this.arena = arena;
     this.players = {};
-    this.alivePlayersCache = [];
     this.clients = new Map();
     this.pendingCombatEvents = [];
     this.suspendedSessions = new Map();
     this.activeGuestNumbers = new Set();
-    this.lastBroadcastEmpty = false;
   }
 
   buildSelfStatusPayload(player) {
@@ -211,7 +209,6 @@ class Game {
 
     const player = new Player(this, id, this.arena);
     this.players[id] = player;
-    this.lastBroadcastEmpty = false;
 
     this.sendTo(ws, "welcome", {
       id,
@@ -310,8 +307,35 @@ class Game {
   async handleMessage(ws, rawMessage) {
     if (typeof rawMessage !== "string") return;
 
-    // Fast-path untuk ping & setButton agar bebas overhead async/alokasi berlebih
-    const id = ws.data.id;
+    // Fast-path untuk ping & setButton agar latensi input dan RTT tetap rendah
+    if (rawMessage.includes('"ping"') || rawMessage.includes('"setButton"')) {
+      let fastMsg;
+      try {
+        fastMsg = JSON.parse(rawMessage);
+      } catch {
+        return;
+      }
+      if (!fastMsg || typeof fastMsg.event !== "string") return;
+
+      if (fastMsg.event === "ping") {
+        if (typeof fastMsg.data?.t === "number" && ws.readyState === 1) {
+          ws.send(
+            JSON.stringify({ event: "pong", data: { t: fastMsg.data.t } })
+          );
+        }
+        return;
+      }
+
+      if (fastMsg.event === "setButton") {
+        const player = this.players[ws.data.id];
+        const { button, value } = fastMsg.data || {};
+        if (player && typeof button === "string") {
+          player.setButton(button, Boolean(value));
+        }
+        return;
+      }
+    }
+
     let msg;
     try {
       msg = JSON.parse(rawMessage);
@@ -321,21 +345,9 @@ class Game {
 
     if (!msg || typeof msg.event !== "string") return;
 
+    const id = ws.data.id;
+
     switch (msg.event) {
-      case "ping": {
-        if (typeof msg.data?.t === "number" && ws.readyState === 1) {
-          ws.send(JSON.stringify({ event: "pong", data: { t: msg.data.t } }));
-        }
-        return;
-      }
-      case "setButton": {
-        const player = this.players[id];
-        const { button, value } = msg.data || {};
-        if (player && typeof button === "string") {
-          player.setButton(button, Boolean(value));
-        }
-        return;
-      }
       case "quickLogin": {
         const player = this.players[id];
         if (!player) return;
@@ -508,68 +520,54 @@ class Game {
 
   update() {
     const now = Date.now();
-    this.alivePlayersCache.length = 0;
 
-    if (this.suspendedSessions.size > 0) {
-      for (const [accountId, session] of this.suspendedSessions.entries()) {
-        if (!session || !session.player) {
-          this.suspendedSessions.delete(accountId);
-          continue;
-        }
+    for (const [accountId, session] of this.suspendedSessions.entries()) {
+      if (!session || !session.player) {
+        this.suspendedSessions.delete(accountId);
+        continue;
+      }
 
-        if (session.player.isGuest) {
-          this.cleanupGuestPlayer(session.player);
-          continue;
-        }
+      if (session.player.isGuest) {
+        this.cleanupGuestPlayer(session.player);
+        continue;
+      }
 
-        if (now >= session.expiresAt) {
-          this.expireDisconnectedSession(accountId, session);
-          continue;
-        }
+      if (now >= session.expiresAt) {
+        this.expireDisconnectedSession(accountId, session);
+        continue;
+      }
 
-        if (
-          now >= session.disconnectAt &&
-          session.player.networkState !== Player.NETWORK_STATE.DISCONNECTED
-        ) {
-          session.player.markDisconnectedPhase();
-        }
+      if (
+        now >= session.disconnectAt &&
+        session.player.networkState !== Player.NETWORK_STATE.DISCONNECTED
+      ) {
+        session.player.markDisconnectedPhase();
       }
     }
 
     for (const [id, player] of Object.entries(this.players)) {
       if (!player) continue;
       const prevStatus = player.status;
-      player.update(now);
+      player.update();
 
       if (player.status !== prevStatus) {
         const ws = this.clients.get(id);
         this.sendTo(ws, "selfStatus", this.buildSelfStatusPayload(player));
       }
-
-      if (
-        player.status === Player.PLAYER_STATUS.ALIVE ||
-        player.isCorpseVisible()
-      ) {
-        this.alivePlayersCache.push(player);
-      }
     }
   }
 
   sendState() {
-    if (this.clients.size === 0) return;
-
-    const now = Date.now();
     const visiblePlayers = [];
 
-    for (let i = 0; i < this.alivePlayersCache.length; i++) {
-      const player = this.alivePlayersCache[i];
+    for (const player of Object.values(this.players)) {
       if (!player) continue;
       const isVisible =
         player.status === Player.PLAYER_STATUS.ALIVE ||
         player.isCorpseVisible();
       if (!isVisible) continue;
 
-      const info = player.getDrawInfo(now);
+      const info = player.getDrawInfo();
       visiblePlayers.push({
         ...info,
         username: player.isGuest ? player.username : info.username,
@@ -584,12 +582,6 @@ class Game {
       this.pendingCombatEvents.length > 0
         ? this.pendingCombatEvents.splice(0)
         : [];
-
-    const isEmptyFrame = visiblePlayers.length === 0 && combatEvents.length === 0;
-    if (isEmptyFrame && this.lastBroadcastEmpty) {
-      return;
-    }
-    this.lastBroadcastEmpty = isEmptyFrame;
 
     this.broadcast("sendState", {
       players: visiblePlayers,
@@ -611,8 +603,7 @@ class Game {
       return;
     }
 
-    const now = Date.now();
-    if (player.isEarthShieldActive(now)) {
+    if (player.isEarthShieldActive(Date.now())) {
       this.pendingCombatEvents.push({
         type: "guard",
         targetId: player.id,
@@ -626,7 +617,7 @@ class Game {
     }
 
     const dodgeChance = player.dodgeChance ?? 0;
-    if (dodgeChance > 0 && Math.random() * 100 < dodgeChance) {
+    if (Math.random() * 100 < dodgeChance) {
       this.pendingCombatEvents.push({
         type: "dodge",
         targetId: player.id,
@@ -643,7 +634,7 @@ class Game {
     const defenseFactor = 100 / (100 + defense);
     const finalDamage = Math.max(1, Math.round(baseDamage * defenseFactor));
 
-    player.takeDamage(finalDamage, attack.knockback || null, now);
+    player.takeDamage(finalDamage, attack.knockback || null);
 
     if (!attacker.isGuest && attacker.accountId) {
       recordDamageDealt(attacker.accountId, finalDamage);
@@ -701,116 +692,107 @@ class Game {
       return;
     }
 
-    const now = Date.now();
     const baseDamage = typeof attack.damage === "number" ? attack.damage : 20;
     const critChance =
       typeof attack.critChance === "number"
         ? attack.critChance
         : attacker.critChance ?? 10;
 
-    for (let i = 0; i < this.alivePlayersCache.length; i++) {
-      const player = this.alivePlayersCache[i];
+    for (const [id, player] of Object.entries(this.players)) {
       if (
-        !player ||
-        player.status !== Player.PLAYER_STATUS.ALIVE ||
-        player.isInvulnerableFromNetwork() ||
-        player.id === attacker.id
-      ) {
-        continue;
-      }
-
-      if (
-        !this.checkCollision(
+        player &&
+        player.status === Player.PLAYER_STATUS.ALIVE &&
+        !player.isInvulnerableFromNetwork() &&
+        player.id !== attacker.id &&
+        this.checkCollision(
           attack.hitbox,
           attacker.position,
           player.hurtbox,
           player.position
         )
       ) {
-        continue;
-      }
-
-      if (player.isEarthShieldActive(now)) {
-        this.pendingCombatEvents.push({
-          type: "guard",
-          targetId: player.id,
-          attackerId: attacker.id,
-          amount: 0,
-          text: "0",
-          x: player.position.x,
-          y: player.position.y - 54,
-        });
-        continue;
-      }
-
-      const dodgeChance = player.dodgeChance ?? 0;
-      if (dodgeChance > 0 && Math.random() * 100 < dodgeChance) {
-        this.pendingCombatEvents.push({
-          type: "dodge",
-          targetId: player.id,
-          attackerId: attacker.id,
-          text: "MISS",
-          x: player.position.x,
-          y: player.position.y - 52,
-        });
-        continue;
-      }
-
-      const isCrit = Math.random() * 100 < critChance;
-      const critMultiplier = isCrit ? 1.5 : 1;
-      const defense = Math.max(0, player.defense ?? player.guard ?? 0);
-      const defenseFactor = 100 / (100 + defense);
-      const finalDamage = Math.max(
-        1,
-        Math.round(baseDamage * critMultiplier * defenseFactor)
-      );
-
-      player.takeDamage(finalDamage, attack.knockback || null, now);
-
-      if (!attacker.isGuest && attacker.accountId) {
-        recordDamageDealt(attacker.accountId, finalDamage);
-      }
-
-      this.pendingCombatEvents.push({
-        type: "deal",
-        targetId: player.id,
-        attackerId: attacker.id,
-        amount: finalDamage,
-        isCrit,
-        text: isCrit ? `${finalDamage}!` : `${finalDamage}`,
-        x: player.position.x + 14,
-        y: player.position.y - 58,
-      });
-
-      this.pendingCombatEvents.push({
-        type: "take",
-        targetId: player.id,
-        attackerId: attacker.id,
-        amount: finalDamage,
-        isCrit,
-        text: isCrit ? `-${finalDamage}!` : `-${finalDamage}`,
-        x: player.position.x - 14,
-        y: player.position.y - 44,
-      });
-
-      attacker.animation.pause(5);
-      player.animation.pause(5);
-
-      if (player.status === Player.PLAYER_STATUS.DEAD) {
-        if (!player.isGuest && player.accountId) {
-          recordPlayerLoss(player.accountId);
-          this.syncProfile(this.clients.get(player.id), player.accountId);
-        }
-        if (!attacker.isGuest && attacker.accountId) {
-          recordPlayerWin(attacker.accountId);
-          this.syncProfile(this.clients.get(attacker.id), attacker.accountId);
+        if (player.isEarthShieldActive(Date.now())) {
+          this.pendingCombatEvents.push({
+            type: "guard",
+            targetId: player.id,
+            attackerId: attacker.id,
+            amount: 0,
+            text: "0",
+            x: player.position.x,
+            y: player.position.y - 54,
+          });
+          continue;
         }
 
-        this.sendTo(
-          this.clients.get(player.id),
-          "selfStatus",
-          this.buildSelfStatusPayload(player)
+        const dodgeChance = player.dodgeChance ?? 0;
+        if (Math.random() * 100 < dodgeChance) {
+          this.pendingCombatEvents.push({
+            type: "dodge",
+            targetId: player.id,
+            attackerId: attacker.id,
+            text: "MISS",
+            x: player.position.x,
+            y: player.position.y - 52,
+          });
+          continue;
+        }
+
+        const isCrit = Math.random() * 100 < critChance;
+        const critMultiplier = isCrit ? 1.5 : 1;
+        const defense = Math.max(0, player.defense ?? player.guard ?? 0);
+        const defenseFactor = 100 / (100 + defense);
+        const finalDamage = Math.max(
+          1,
+          Math.round(baseDamage * critMultiplier * defenseFactor)
         );
+
+        player.takeDamage(finalDamage, attack.knockback || null);
+
+        if (!attacker.isGuest && attacker.accountId) {
+          recordDamageDealt(attacker.accountId, finalDamage);
+        }
+
+        this.pendingCombatEvents.push({
+          type: "deal",
+          targetId: player.id,
+          attackerId: attacker.id,
+          amount: finalDamage,
+          isCrit,
+          text: isCrit ? `${finalDamage}!` : `${finalDamage}`,
+          x: player.position.x + 14,
+          y: player.position.y - 58,
+        });
+
+        this.pendingCombatEvents.push({
+          type: "take",
+          targetId: player.id,
+          attackerId: attacker.id,
+          amount: finalDamage,
+          isCrit,
+          text: isCrit ? `-${finalDamage}!` : `-${finalDamage}`,
+          x: player.position.x - 14,
+          y: player.position.y - 44,
+        });
+
+        attacker.animation.pause(5);
+        player.animation.pause(5);
+
+        if (player.status === Player.PLAYER_STATUS.DEAD) {
+          if (!player.isGuest && player.accountId) {
+            recordPlayerLoss(player.accountId);
+            this.syncProfile(this.clients.get(id), player.accountId);
+          }
+          if (!attacker.isGuest && attacker.accountId) {
+            recordPlayerWin(attacker.accountId);
+            this.syncProfile(this.clients.get(attacker.id), attacker.accountId);
+          }
+
+          this.sendTo(
+            this.clients.get(id),
+            "selfStatus",
+            this.buildSelfStatusPayload(player)
+          );
+        }
       }
     }
   }
