@@ -116,8 +116,6 @@ function formatKeyDisplayName(e) {
   return e.code || `KeyCode ${e.keyCode}`;
 }
 
-// savedKeybinds: keybinds aktif yang sudah tersimpan di database akun
-// draftKeybinds: salinan sementara saat user sedang mengatur di panel Keybinds
 let savedKeybinds = createDefaultKeybindsClone();
 let draftKeybinds = createDefaultKeybindsClone();
 let hasUnsavedKeybinds = false;
@@ -174,7 +172,6 @@ let selfId = null;
 let currentUser = null;
 let savedSession = loadSavedSession();
 let isAuthenticated = false;
-// "none" | "menu" | "keybinds"
 let settingsView = "none";
 let selfStatus = "selecting";
 let respawnDeadline = 0;
@@ -185,6 +182,11 @@ let smoothRtt = null;
 let lastPongAt = 0;
 let lastStatePayload = { players: [], combatEvents: [] };
 
+// State interpolasi & prediksi posisi
+const interpolatedPlayers = new Map();
+const predictedSelfPos = { x: null, y: null, initialized: false };
+let lastFrameTime = performance.now();
+
 let socket = null;
 let pingTimer = null;
 let reconnectPollTimer = null;
@@ -194,12 +196,22 @@ let isBackdropDarkOffline = false;
 let forcedDisconnect = false;
 
 const PING_INTERVAL_MS = 1000;
-const PING_STALE_TIMEOUT_MS = 3500;
+const PING_STALE_TIMEOUT_MS = 6000;
 const RECONNECT_WINDOW_MS = 60000;
 const FINAL_DISCONNECT_PHASE_MS = 10000;
 const RECONNECT_RETRY_MS = 1500;
 const SMOOTHING_ALPHA = 0.25;
 const AXIS_DEADZONE = 0.55;
+
+// Batas arena untuk prediksi klien agar tidak keluar arena
+const ARENA_BOUNDS = { minX: 36, maxX: 764, minY: 96, maxY: 584 };
+
+function clampArena(x, y) {
+  return {
+    x: Math.max(ARENA_BOUNDS.minX, Math.min(ARENA_BOUNDS.maxX, x)),
+    y: Math.max(ARENA_BOUNDS.minY, Math.min(ARENA_BOUNDS.maxY, y)),
+  };
+}
 
 function loadSavedSession() {
   try {
@@ -210,7 +222,7 @@ function loadSavedSession() {
       return parsed;
     }
   } catch {
-    // Abaikan error storage
+    // Abaikan
   }
   return null;
 }
@@ -265,7 +277,6 @@ if (isTouchDevice) {
   document.body.classList.add("is-touch-device");
 }
 
-// Filter ketat agar sensor bawaan HP (gyroscope/accelerometer/virtual device) tidak dianggap controller
 function isGenuinePhysicalGamepad(pad) {
   if (!pad || !pad.connected) return false;
   const buttonsCount = Array.isArray(pad.buttons) ? pad.buttons.length : 0;
@@ -414,17 +425,162 @@ function renderKeybindUI() {
   }
 }
 
-function redrawCurrentState() {
+function syncTargetsFromServerPlayers(players) {
+  const seenIds = new Set();
+
+  for (const p of players) {
+    if (!p || !p.id) continue;
+    seenIds.add(p.id);
+
+    const serverX = typeof p.position?.x === "number" ? p.position.x : 400;
+    const serverY = typeof p.position?.y === "number" ? p.position.y : 300;
+
+    if (p.id === selfId) {
+      if (!predictedSelfPos.initialized || p.status !== "alive") {
+        predictedSelfPos.x = serverX;
+        predictedSelfPos.y = serverY;
+        predictedSelfPos.initialized = true;
+      } else {
+        // Koreksi lembut terhadap posisi server agar tidak drif maupun snap kasar
+        const dx = serverX - predictedSelfPos.x;
+        const dy = serverY - predictedSelfPos.y;
+        const dist = Math.hypot(dx, dy);
+
+        if (dist > 70 || p.action === "hurt" || p.action === "death") {
+          predictedSelfPos.x = serverX;
+          predictedSelfPos.y = serverY;
+        } else if (dist > 1.5) {
+          const rttFactor = smoothRtt ? Math.min(0.45, Math.max(0.15, 22 / (smoothRtt + 40))) : 0.28;
+          predictedSelfPos.x += dx * rttFactor;
+          predictedSelfPos.y += dy * rttFactor;
+        }
+      }
+      continue;
+    }
+
+    let entry = interpolatedPlayers.get(p.id);
+    if (!entry) {
+      interpolatedPlayers.set(p.id, {
+        renderX: serverX,
+        renderY: serverY,
+        targetX: serverX,
+        targetY: serverY,
+      });
+    } else {
+      entry.targetX = serverX;
+      entry.targetY = serverY;
+    }
+  }
+
+  for (const id of [...interpolatedPlayers.keys()]) {
+    if (!seenIds.has(id)) {
+      interpolatedPlayers.delete(id);
+    }
+  }
+}
+
+function stepSimulationAndRender(now) {
+  const rawDt = (now - lastFrameTime) / 1000;
+  lastFrameTime = now;
+  const dtSec = Math.min(0.05, Math.max(0.001, rawDt));
+  const frameScale = dtSec * 60; // Normalisasi ke tick 60 FPS
+
+  if (isBackdropDarkOffline) {
+    drawHandler.draw({
+      players: [],
+      combatEvents: [],
+      selfId,
+      latency: null,
+      rawLatency: null,
+      isOffline: true,
+    });
+    return;
+  }
+
+  // Kecepatan smoothing menyesuaikan estimasi RTT:
+  // Jaringan lambat / ping tinggi -> lerping sedikit lebih halus untuk meredam jitter
+  const rttMs = smoothRtt ?? 60;
+  const baseLerp = rttMs > 140 ? 0.24 : rttMs > 80 ? 0.34 : 0.45;
+  const lerpAlpha = 1 - Math.pow(1 - baseLerp, frameScale);
+
+  let xIn = 0;
+  if (inputs.left) xIn--;
+  if (inputs.right) xIn++;
+  let yIn = 0;
+  if (inputs.up) yIn--;
+  if (inputs.down) yIn++;
+
+  const renderedPlayers = (lastStatePayload.players || []).map((p) => {
+    if (!p || !p.position) return p;
+
+    if (p.id === selfId) {
+      if (!predictedSelfPos.initialized) {
+        predictedSelfPos.x = p.position.x;
+        predictedSelfPos.y = p.position.y;
+        predictedSelfPos.initialized = true;
+      }
+
+      const canPredictMove =
+        p.status === "alive" &&
+        !p.isCorpse &&
+        !p.isAfk &&
+        p.networkState === "online" &&
+        p.action === "none" &&
+        (xIn !== 0 || yIn !== 0);
+
+      if (canPredictMove) {
+        const moveX = p.stats?.swift ? 2.8 * (1 + p.stats.swift * 0.02) : 4.5;
+        const moveY = p.stats?.swift ? 1.9 * (1 + p.stats.swift * 0.02) : 3.2;
+        const surfMult = p.earthShieldActive ? 1.45 : 1;
+
+        const next = clampArena(
+          predictedSelfPos.x + xIn * moveX * surfMult * frameScale,
+          predictedSelfPos.y + yIn * moveY * surfMult * frameScale
+        );
+        predictedSelfPos.x = next.x;
+        predictedSelfPos.y = next.y;
+      }
+
+      return {
+        ...p,
+        position: {
+          x: Number(predictedSelfPos.x.toFixed(2)),
+          y: Number(predictedSelfPos.y.toFixed(2)),
+        },
+      };
+    }
+
+    const interp = interpolatedPlayers.get(p.id);
+    if (!interp) {
+      return p;
+    }
+
+    const dx = interp.targetX - interp.renderX;
+    const dy = interp.targetY - interp.renderY;
+    if (Math.hypot(dx, dy) > 120) {
+      interp.renderX = interp.targetX;
+      interp.renderY = interp.targetY;
+    } else {
+      interp.renderX += dx * lerpAlpha;
+      interp.renderY += dy * lerpAlpha;
+    }
+
+    return {
+      ...p,
+      position: {
+        x: Number(interp.renderX.toFixed(2)),
+        y: Number(interp.renderY.toFixed(2)),
+      },
+    };
+  });
+
   drawHandler.draw({
-    players: isBackdropDarkOffline ? [] : lastStatePayload.players,
-    combatEvents: isBackdropDarkOffline ? [] : lastStatePayload.combatEvents,
+    players: renderedPlayers,
+    combatEvents: lastStatePayload.combatEvents || [],
     selfId,
-    latency:
-      !isBackdropDarkOffline && smoothRtt !== null
-        ? Math.round(smoothRtt)
-        : null,
-    rawLatency: !isBackdropDarkOffline ? rawRtt : null,
-    isOffline: isBackdropDarkOffline,
+    latency: smoothRtt !== null ? Math.round(smoothRtt) : null,
+    rawLatency: rawRtt,
+    isOffline: false,
   });
 }
 
@@ -433,7 +589,6 @@ function setDarkOfflineBackdrop(dark) {
   if (arenaOverlay) {
     arenaOverlay.classList.toggle("is-offline", isBackdropDarkOffline);
   }
-  redrawCurrentState();
 }
 
 function updateNetworkCardUI(now = performance.now()) {
@@ -566,6 +721,8 @@ function triggerLogout() {
   clearPersistedSession();
   savedKeybinds = createDefaultKeybindsClone();
   draftKeybinds = createDefaultKeybindsClone();
+  predictedSelfPos.initialized = false;
+  interpolatedPlayers.clear();
   sendEvent("logout", {});
   currentUser = null;
   isAuthenticated = false;
@@ -682,6 +839,9 @@ function applySelfStatus(statusPayload) {
   }
 
   const nextStatus = statusPayload.status || "selecting";
+  if (nextStatus !== selfStatus && nextStatus !== "alive") {
+    predictedSelfPos.initialized = false;
+  }
   selfStatus = nextStatus;
 
   if (typeof statusPayload.specialRemainingMs === "number") {
@@ -716,6 +876,8 @@ function exitToDarkLoginScreen(errorMessage = "") {
   settingsView = "none";
   listeningAction = null;
   selfStatus = "selecting";
+  predictedSelfPos.initialized = false;
+  interpolatedPlayers.clear();
   setDarkOfflineBackdrop(true);
   if (authErrorEl && errorMessage) {
     authErrorEl.textContent = errorMessage;
@@ -919,10 +1081,8 @@ function pollGamepadInputs() {
   }
 }
 
-function updateTimers() {
-  const now = performance.now();
-
-  if (isAuthenticated && selfStatus === "dead" && respawnDeadline > 0) {
+function updateMainLoop(now) {
+  if (isAuthenticated && selfStatus === "dead" && respawnDeadline > 0 && respawnTimerEl) {
     const remainingSec = Math.max(0, (respawnDeadline - now) / 1000);
     respawnTimerEl.textContent = `${remainingSec.toFixed(1)}s`;
   }
@@ -943,10 +1103,11 @@ function updateTimers() {
   }
 
   pollGamepadInputs();
-  requestAnimationFrame(updateTimers);
+  stepSimulationAndRender(now);
+  requestAnimationFrame(updateMainLoop);
 }
 
-requestAnimationFrame(updateTimers);
+requestAnimationFrame(updateMainLoop);
 
 function setupAuthAndSelector() {
   const submitAuth = (eventName) => {
@@ -983,7 +1144,6 @@ function setupAuthAndSelector() {
     }
   });
 
-  // Tombol Pengaturan di pojok kanan atas
   settingsTriggerBtn?.addEventListener("click", () => {
     if (!isAuthenticated || recoveryPhase !== "none") return;
     if (settingsView === "none") {
@@ -995,7 +1155,6 @@ function setupAuthAndSelector() {
     }
   });
 
-  // Menu Pengaturan -> Keybinds
   settingsBtnKeybinds?.addEventListener("click", () => {
     if (!isAuthenticated) return;
     draftKeybinds = cloneKeybinds(savedKeybinds);
@@ -1006,12 +1165,10 @@ function setupAuthAndSelector() {
     syncOverlayPanels();
   });
 
-  // Menu Pengaturan -> Kembali (tutup panel pengaturan)
   settingsBtnClose?.addEventListener("click", () => {
     closeSettingsCompletely();
   });
 
-  // Sub-panel Keybinds -> Reset Default (ke draft, perlu klik Simpan untuk DB)
   keybindResetBtn?.addEventListener("click", () => {
     if (!canCustomizeKeybinds()) return;
     draftKeybinds = createDefaultKeybindsClone();
@@ -1025,12 +1182,10 @@ function setupAuthAndSelector() {
     renderKeybindUI();
   });
 
-  // Sub-panel Keybinds -> Simpan (catat ke database)
   keybindsBtnSave?.addEventListener("click", () => {
     saveDraftKeybindsToDatabase();
   });
 
-  // Sub-panel Keybinds -> Kembali ke menu utama Pengaturan
   keybindsBtnBack?.addEventListener("click", () => {
     listeningAction = null;
     if (hasUnsavedKeybinds) {
@@ -1095,7 +1250,7 @@ function setupTouchControls() {
       try {
         btn.setPointerCapture(e.pointerId);
       } catch {
-        // Abaikan jika browser tidak mendukung setPointerCapture
+        // Abaikan
       }
 
       activePointers.set(e.pointerId, { button: buttonName, el: btn });
@@ -1346,6 +1501,8 @@ function connect() {
       isAuthenticated = false;
       settingsView = "none";
       selfStatus = "selecting";
+      predictedSelfPos.initialized = false;
+      interpolatedPlayers.clear();
       if (authPasswordInput) authPasswordInput.value = "";
       syncOverlayPanels();
     } else if (msg.event === "forceLogout") {
@@ -1359,6 +1516,8 @@ function connect() {
       isAuthenticated = false;
       settingsView = "none";
       selfStatus = "selecting";
+      predictedSelfPos.initialized = false;
+      interpolatedPlayers.clear();
       setDarkOfflineBackdrop(false);
       if (authPasswordInput) authPasswordInput.value = "";
       if (authErrorEl) {
@@ -1379,11 +1538,12 @@ function connect() {
       console.log(msg.data);
     } else if (msg.event === "sendState") {
       const state = msg.data || {};
+      const players = Array.isArray(state.players) ? state.players : [];
       lastStatePayload = {
-        players: Array.isArray(state.players) ? state.players : [],
+        players,
         combatEvents: Array.isArray(state.combatEvents) ? state.combatEvents : [],
       };
-      redrawCurrentState();
+      syncTargetsFromServerPlayers(players);
     } else if (msg.event === "pong") {
       lastPongAt = performance.now();
       if (typeof msg.data?.t === "number") {
