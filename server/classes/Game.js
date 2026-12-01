@@ -228,13 +228,14 @@ class Game {
     if (oldSocketId && this.players[oldSocketId] === entry.player) {
       delete this.players[oldSocketId];
     }
-
+    
     this.players[newSocketId] = entry.player;
     entry.player.resumeFromReconnect(newSocketId);
     this.suspendedSessions.delete(accountId);
 
     const profile = getUserProfile(accountId);
     const keybinds = getUserKeybinds(accountId);
+    const selfStatusPayload = entry.player.getSelfStatus();
 
     this.sendTo(ws, "sessionResumed", {
       user: profile || {
@@ -242,13 +243,12 @@ class Game {
         username: entry.player.username,
       },
       keybinds,
-      self: entry.player.getSelfStatus(),
+      self: selfStatusPayload,
     });
-    this.sendTo(ws, "selfStatus", entry.player.getSelfStatus());
+    this.sendTo(ws, "selfStatus", selfStatusPayload);
     if (profile) {
       this.syncProfile(ws, accountId);
     }
-
     return entry.player;
   }
 

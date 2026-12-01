@@ -841,6 +841,11 @@ function applySelfStatus(statusPayload) {
   }
   selfStatus = nextStatus;
 
+  if (nextStatus === "alive") {
+    recoveryPhase = "none";
+    reconnectStartedAt = null;
+  }
+
   if (typeof statusPayload.specialRemainingMs === "number") {
     specialReadyDeadline =
       performance.now() + Math.max(0, statusPayload.specialRemainingMs);
@@ -1478,8 +1483,13 @@ function connect() {
       isAuthenticated = true;
       setDarkOfflineBackdrop(false);
       applyAccountKeybindsFromServer(msg.data?.keybinds);
-      if (msg.data?.self) {
-        applySelfStatus(msg.data.self);
+
+      const resumedSelf = msg.data?.self;
+      if (resumedSelf) {
+        applySelfStatus(resumedSelf);
+      } else if (savedSession?.status === "alive") {
+        selfStatus = "alive";
+        syncOverlayPanels();
       } else {
         syncOverlayPanels();
       }
