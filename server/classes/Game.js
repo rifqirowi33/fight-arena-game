@@ -104,8 +104,8 @@ class Game {
       amount,
       text: `+${amount}`,
       color: "#22c55e",
-      x: player.position.x,
-      y: player.position.y - 54,
+      x: Number(player.position.x.toFixed(1)),
+      y: Number((player.position.y - 54).toFixed(1)),
     });
   }
 
@@ -402,16 +402,29 @@ class Game {
   }
 
   sendState() {
-    const visiblePlayers = Object.values(this.players)
-      .filter(
-        (player) =>
-          player &&
-          (player.status === Player.PLAYER_STATUS.ALIVE ||
-            player.isCorpseVisible())
-      )
-      .map((player) => player.getDrawInfo());
+    const visiblePlayers = [];
 
-    const combatEvents = this.pendingCombatEvents.splice(0);
+    for (const player of Object.values(this.players)) {
+      if (!player) continue;
+      const isVisible =
+        player.status === Player.PLAYER_STATUS.ALIVE ||
+        player.isCorpseVisible();
+      if (!isVisible) continue;
+
+      const info = player.getDrawInfo();
+      visiblePlayers.push({
+        ...info,
+        position: {
+          x: Number(info.position.x.toFixed(1)),
+          y: Number(info.position.y.toFixed(1)),
+        },
+      });
+    }
+
+    const combatEvents =
+      this.pendingCombatEvents.length > 0
+        ? this.pendingCombatEvents.splice(0)
+        : [];
 
     this.broadcast("sendState", {
       players: visiblePlayers,
