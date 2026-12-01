@@ -114,13 +114,11 @@ class CharacterHandler {
     this.spriteSet = { ...CHARACTER_ROSTER[DEFAULT_CHARACTER_ID].spriteSet };
     this.tint = null;
 
-    // 4 Stat utama: POWER, GUARD, SWIFT, SPIRIT
     this.power = 20;
     this.guard = 12;
     this.swift = 12;
     this.spirit = 12;
 
-    // Turunan stat
     this.baseMaxHp = 100;
     this.maxHp = 100;
     this.hp = 0;
@@ -136,14 +134,13 @@ class CharacterHandler {
     this.punchDamage = 21;
     this.kickDamage = 26;
     this.specialDamage = 34;
-    this.specialType = "damage"; // "damage" | "buff" | "guard"
+    this.specialType = "damage";
     this.baseSpecialCooldownMs = SPECIAL_COOLDOWN_MS;
     this.specialCooldownMs = SPECIAL_COOLDOWN_MS;
 
     this.baseMovespeed = { x: 6, y: 4 };
     this.movespeed = { x: 6, y: 4 };
 
-    // Bonus buff aktif dari skill tipe buff/support
     this.activeBuff = null;
 
     this.facingRight = false;
@@ -188,12 +185,13 @@ class CharacterHandler {
   }
 
   resumeFromReconnect(newSocketId) {
+    const now = Date.now();
     this.id = newSocketId;
     this.networkState = NETWORK_STATE.ONLINE;
     this.connectionBannerLabel = "CONNECTED";
-    this.connectedBannerUntil = Date.now() + CONNECTED_BADGE_DURATION_MS;
+    this.connectedBannerUntil = now + CONNECTED_BADGE_DURATION_MS;
     this.input = {};
-    this.recordActivity(Date.now());
+    this.recordActivity(now);
   }
 
   getEffectivePower() {
@@ -275,6 +273,7 @@ class CharacterHandler {
 
   setAccount(account) {
     if (!account) return;
+    const now = Date.now();
     this.accountId = account.id;
     this.username = account.username;
     this.resumeToken = crypto.randomBytes(16).toString("hex");
@@ -286,12 +285,13 @@ class CharacterHandler {
     this.hasSelectedCharacter = false;
     this.unlimitedSession = false;
     this.isAfk = false;
-    this.lastActivityAt = Date.now();
+    this.lastActivityAt = now;
     this.hasDeathAnimation = false;
     this.status = PLAYER_STATUS.SELECTING;
   }
 
   setGuestAccount(username) {
+    const now = Date.now();
     this.accountId = null;
     this.username = username;
     this.resumeToken = null;
@@ -302,7 +302,7 @@ class CharacterHandler {
     this.hasSelectedCharacter = false;
     this.unlimitedSession = false;
     this.isAfk = false;
-    this.lastActivityAt = Date.now();
+    this.lastActivityAt = now;
     this.hasDeathAnimation = false;
     this.status = PLAYER_STATUS.SELECTING;
   }
@@ -402,7 +402,6 @@ class CharacterHandler {
       ),
     };
 
-    // Animasi selancar saat pelindung aktif: frame 0..3 gerak, frame 4..5 rem/berhenti
     const surfSprite = spriteSet.activated || spriteSet.base;
     const surfSpriteR = spriteSet.activatedR || spriteSet.baseR;
 
@@ -508,9 +507,9 @@ class CharacterHandler {
   }
 
   triggerSpecialEffect(isRight = false) {
-    // Tipe guard / tidak menyerang: kebal 5 detik sambil cooldown berjalan mundur
+    const now = Date.now();
     if (this.isStoneBruiser()) {
-      this.activateStoneBruiserShield(Date.now());
+      this.activateStoneBruiserShield(now);
       return;
     }
 
@@ -538,7 +537,7 @@ class CharacterHandler {
         powerBonus,
         guardBonus,
         swiftBonus,
-        expiresAt: Date.now() + durationMs,
+        expiresAt: now + durationMs,
       };
 
       this.recomputeDerivedStats(true);
@@ -601,8 +600,14 @@ class CharacterHandler {
     }
 
     const contact = this.getSurfContactData(xInput, yInput);
+    const candidates =
+      Array.isArray(this.game.alivePlayersCache) &&
+      this.game.alivePlayersCache.length > 0
+        ? this.game.alivePlayersCache
+        : Object.values(this.game.players || {});
 
-    for (const target of Object.values(this.game.players || {})) {
+    for (let i = 0; i < candidates.length; i++) {
+      const target = candidates[i];
       if (
         !target ||
         target.id === this.id ||
@@ -735,6 +740,7 @@ class CharacterHandler {
       return false;
     }
 
+    const now = Date.now();
     const preset =
       CHARACTER_ROSTER[characterId] || CHARACTER_ROSTER[DEFAULT_CHARACTER_ID];
 
@@ -793,7 +799,7 @@ class CharacterHandler {
     this.hasSelectedCharacter = true;
     this.unlimitedSession = true;
     this.isAfk = false;
-    this.lastActivityAt = Date.now();
+    this.lastActivityAt = now;
     this.status = PLAYER_STATUS.ALIVE;
     this.respawnEndTime = 0;
 
@@ -823,9 +829,7 @@ class CharacterHandler {
     this.clampPosition();
   }
 
-  update() {
-    const now = Date.now();
-
+  update(now = Date.now()) {
     if (
       this.connectionBannerLabel === "CONNECTED" &&
       now >= this.connectedBannerUntil
@@ -1004,12 +1008,12 @@ class CharacterHandler {
     this.input[button] = value;
   }
 
-  takeDamage(amount = 20, knockback = null) {
+  takeDamage(amount = 20, knockback = null, now = Date.now()) {
     if (this.status !== PLAYER_STATUS.ALIVE || this.isInvulnerableFromNetwork()) {
       return 0;
     }
 
-    if (this.isEarthShieldActive()) {
+    if (this.isEarthShieldActive(now)) {
       return 0;
     }
 
@@ -1025,7 +1029,7 @@ class CharacterHandler {
       this.idleRegenElapsedMs = 0;
       this.input = {};
       this.status = PLAYER_STATUS.DEAD;
-      this.respawnEndTime = Date.now() + RESPAWN_COOLDOWN_MS;
+      this.respawnEndTime = now + RESPAWN_COOLDOWN_MS;
 
       const hasDeath = Boolean(this.animations?.death && this.animations?.deathR);
       this.hasDeathAnimation = hasDeath;
@@ -1062,8 +1066,7 @@ class CharacterHandler {
     );
   }
 
-  getDrawInfo() {
-    const now = Date.now();
+  getDrawInfo(now = Date.now()) {
     const specialRemainingMs = Math.max(0, this.specialReadyAt - now);
     const shieldRemainingMs = Math.max(0, this.earthShieldUntil - now);
     const isCorpse = this.isCorpseVisible();
@@ -1106,8 +1109,7 @@ class CharacterHandler {
     };
   }
 
-  getSelfStatus() {
-    const now = Date.now();
+  getSelfStatus(now = Date.now()) {
     const remainingMs =
       this.status === PLAYER_STATUS.DEAD
         ? Math.max(0, this.respawnEndTime - now)
