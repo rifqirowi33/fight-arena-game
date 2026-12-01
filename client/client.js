@@ -122,6 +122,7 @@ let hasUnsavedKeybinds = false;
 let listeningAction = null;
 let externalKeyboardDetected = false;
 let connectedGamepadsCount = 0;
+let hasGamepadConnection = false;
 
 const inputs = {};
 const activePointers = new Map();
@@ -292,6 +293,7 @@ function isGenuinePhysicalGamepad(pad) {
 function refreshConnectedGamepads() {
   if (typeof navigator.getGamepads !== "function") {
     connectedGamepadsCount = 0;
+    hasGamepadConnection = false;
     return [];
   }
   const pads = navigator.getGamepads() || [];
@@ -303,6 +305,7 @@ function refreshConnectedGamepads() {
     }
   }
   connectedGamepadsCount = activePads.length;
+  hasGamepadConnection = activePads.length > 0;
   return activePads;
 }
 
@@ -425,19 +428,16 @@ function renderKeybindUI() {
   }
 }
 
-const interpolatedSelf = {
+const selfTracker = {
   renderX: null,
   renderY: null,
   targetX: null,
   targetY: null,
-  velX: 0,
-  velY: 0,
-  lastTargetAt: 0,
+  posObj: { x: 400, y: 300 },
   initialized: false,
 };
 
 function syncTargetsFromServerPlayers(players) {
-  const now = performance.now();
   const seenIds = new Set();
 
   for (let i = 0; i < players.length; i++) {
@@ -448,41 +448,15 @@ function syncTargetsFromServerPlayers(players) {
     const serverY = typeof p.position?.y === "number" ? p.position.y : 300;
 
     if (p.id === selfId) {
-      if (
-        !interpolatedSelf.initialized ||
-        p.status !== "alive" ||
-        p.action === "hurt" ||
-        p.action === "death"
-      ) {
-        interpolatedSelf.renderX = serverX;
-        interpolatedSelf.renderY = serverY;
-        interpolatedSelf.targetX = serverX;
-        interpolatedSelf.targetY = serverY;
-        interpolatedSelf.velX = 0;
-        interpolatedSelf.velY = 0;
-        interpolatedSelf.lastTargetAt = now;
-        interpolatedSelf.initialized = true;
+      if (!selfTracker.initialized || p.status !== "alive") {
+        selfTracker.renderX = serverX;
+        selfTracker.renderY = serverY;
+        selfTracker.targetX = serverX;
+        selfTracker.targetY = serverY;
+        selfTracker.initialized = true;
       } else {
-        const dtPacketSec =
-          interpolatedSelf.lastTargetAt > 0
-            ? Math.min(0.12, Math.max(0.008, (now - interpolatedSelf.lastTargetAt) / 1000))
-            : 1 / 60;
-        const stepDx = serverX - interpolatedSelf.targetX;
-        const stepDy = serverY - interpolatedSelf.targetY;
-
-        if (Math.hypot(stepDx, stepDy) <= 180) {
-          const instVx = stepDx / dtPacketSec;
-          const instVy = stepDy / dtPacketSec;
-          interpolatedSelf.velX = interpolatedSelf.velX * 0.45 + instVx * 0.55;
-          interpolatedSelf.velY = interpolatedSelf.velY * 0.45 + instVy * 0.55;
-        } else {
-          interpolatedSelf.velX = 0;
-          interpolatedSelf.velY = 0;
-        }
-
-        interpolatedSelf.targetX = serverX;
-        interpolatedSelf.targetY = serverY;
-        interpolatedSelf.lastTargetAt = now;
+        selfTracker.targetX = serverX;
+        selfTracker.targetY = serverY;
       }
       continue;
     }
@@ -528,11 +502,15 @@ function stepSimulationAndRender(now) {
     return;
   }
 
-  // Stabilisasi gerakan YOU saat swift tinggi: tidak licin tapi meredam lompatan antar paket
-  const selfFollowRate = 30;
+  const hasDirectionalInput = Boolean(
+    inputs.left || inputs.right || inputs.up || inputs.down
+  );
+
+  // Kejar cepat tanpa slide/ice-skating; snap langsung saat berhenti atau jarak sangat dekat
+  const selfFollowRate = 65;
   const selfAlpha = 1 - Math.exp(-selfFollowRate * dtSec);
 
-  const remoteFollowRate = 24;
+  const remoteFollowRate = 28;
   const remoteAlpha = 1 - Math.exp(-remoteFollowRate * dtSec);
 
   const sourcePlayers = lastStatePayload.players || [];
@@ -546,54 +524,32 @@ function stepSimulationAndRender(now) {
     }
 
     if (p.id === selfId) {
-      if (!interpolatedSelf.initialized) {
-        interpolatedSelf.renderX = p.position.x;
-        interpolatedSelf.renderY = p.position.y;
-        interpolatedSelf.targetX = p.position.x;
-        interpolatedSelf.targetY = p.position.y;
-        interpolatedSelf.velX = 0;
-        interpolatedSelf.velY = 0;
-        interpolatedSelf.lastTargetAt = now;
-        interpolatedSelf.initialized = true;
+      if (!selfTracker.initialized) {
+        selfTracker.renderX = p.position.x;
+        selfTracker.renderY = p.position.y;
+        selfTracker.targetX = p.position.x;
+        selfTracker.targetY = p.position.y;
+        selfTracker.initialized = true;
       }
 
-      const sinceLastPacketMs =
-        interpolatedSelf.lastTargetAt > 0 ? now - interpolatedSelf.lastTargetAt : 0;
-
-      // Prediksi mikro hanya saat paket baru sempat tertahan > 18ms dan belum terlalu lama
-      if (
-        p.status === "alive" &&
-        p.action === "none" &&
-        sinceLastPacketMs > 18 &&
-        sinceLastPacketMs < 90
-      ) {
-        const leadScale = Math.min(0.55, (sinceLastPacketMs - 18) / 120);
-        interpolatedSelf.targetX += interpolatedSelf.velX * dtSec * leadScale;
-        interpolatedSelf.targetY += interpolatedSelf.velY * dtSec * leadScale;
-      }
-
-      const dx = interpolatedSelf.targetX - interpolatedSelf.renderX;
-      const dy = interpolatedSelf.targetY - interpolatedSelf.renderY;
+      const dx = selfTracker.targetX - selfTracker.renderX;
+      const dy = selfTracker.targetY - selfTracker.renderY;
       const dist = Math.hypot(dx, dy);
 
-      if (dist > 260 || dist < 0.15) {
-        interpolatedSelf.renderX = interpolatedSelf.targetX;
-        interpolatedSelf.renderY = interpolatedSelf.targetY;
+      if (!hasDirectionalInput || dist > 260 || dist < 1.25) {
+        selfTracker.renderX = selfTracker.targetX;
+        selfTracker.renderY = selfTracker.targetY;
       } else {
-        interpolatedSelf.renderX += dx * selfAlpha;
-        interpolatedSelf.renderY += dy * selfAlpha;
+        selfTracker.renderX += dx * selfAlpha;
+        selfTracker.renderY += dy * selfAlpha;
       }
 
-      if (!interpolatedSelf.posObj) {
-        interpolatedSelf.posObj = { x: interpolatedSelf.renderX, y: interpolatedSelf.renderY };
-      } else {
-        interpolatedSelf.posObj.x = interpolatedSelf.renderX;
-        interpolatedSelf.posObj.y = interpolatedSelf.renderY;
-      }
+      selfTracker.posObj.x = selfTracker.renderX;
+      selfTracker.posObj.y = selfTracker.renderY;
 
       renderedPlayersBuffer.push({
         ...p,
-        position: interpolatedSelf.posObj,
+        position: selfTracker.posObj,
       });
       continue;
     }
@@ -608,7 +564,7 @@ function stepSimulationAndRender(now) {
     const dy = interp.targetY - interp.renderY;
     const dist = Math.hypot(dx, dy);
 
-    if (dist > 240 || dist < 0.2) {
+    if (dist > 240 || dist < 0.25) {
       interp.renderX = interp.targetX;
       interp.renderY = interp.targetY;
     } else {
@@ -781,9 +737,7 @@ function returnToAuthScreen(message = "", darkOffline = false) {
   isGuestUser = false;
   isAuthenticated = false;
   selfStatus = "selecting";
-  interpolatedSelf.initialized = false;
-  interpolatedSelf.velX = 0;
-  interpolatedSelf.velY = 0;
+  selfTracker.initialized = false;
   interpolatedPlayers.clear();
   lastStatePayload = { players: [], combatEvents: [] };
   setDarkOfflineBackdrop(darkOffline);
@@ -918,9 +872,7 @@ function applySelfStatus(statusPayload) {
 
   const nextStatus = statusPayload.status || "selecting";
   if (nextStatus !== "alive") {
-    interpolatedSelf.initialized = false;
-    interpolatedSelf.velX = 0;
-    interpolatedSelf.velY = 0;
+    selfTracker.initialized = false;
   }
   selfStatus = nextStatus;
 
@@ -1047,11 +999,11 @@ function findActionForKeyboardEvent(e) {
 }
 
 function pollGamepadInputs() {
-  const prevCount = connectedGamepadsCount;
+  const isRemappingPad = settingsView === "keybinds" && Boolean(listeningAction);
+  if (!hasGamepadConnection && !isRemappingPad) return;
+
   const pads = refreshConnectedGamepads();
-  if (pads.length !== prevCount && settingsView === "keybinds") {
-    renderKeybindUI();
-  }
+  if (pads.length === 0 && !isRemappingPad) return;
 
   const nextActiveActions = new Set();
 
@@ -1092,7 +1044,7 @@ function pollGamepadInputs() {
     }
   }
 
-  if (settingsView === "keybinds" && listeningAction) {
+  if (isRemappingPad) {
     for (let i = 0; i < pads.length; i++) {
       const pad = pads[i];
       if (pad.buttons) {
@@ -1551,9 +1503,33 @@ function connect() {
   ws.addEventListener("message", (event) => {
     if (socket !== ws) return;
 
+    const raw = event.data;
+    if (typeof raw !== "string") return;
+
+    // Fast-path pong agar pengukuran RTT minimal overhead
+    if (raw.includes('"pong"')) {
+      try {
+        const pMsg = JSON.parse(raw);
+        if (pMsg?.event === "pong") {
+          lastPongAt = performance.now();
+          if (typeof pMsg.data?.t === "number") {
+            const rtt = Math.max(0, lastPongAt - pMsg.data.t);
+            rawRtt = Number(rtt.toFixed(1));
+            smoothRtt =
+              smoothRtt === null
+                ? rtt
+                : smoothRtt * (1 - SMOOTHING_ALPHA) + rtt * SMOOTHING_ALPHA;
+          }
+          return;
+        }
+      } catch {
+        return;
+      }
+    }
+
     let msg;
     try {
-      msg = JSON.parse(event.data);
+      msg = JSON.parse(raw);
     } catch {
       return;
     }
@@ -1633,16 +1609,6 @@ function connect() {
           combatEvents: Array.isArray(state.combatEvents) ? state.combatEvents : [],
         };
         syncTargetsFromServerPlayers(players);
-      } else if (msg.event === "pong") {
-        lastPongAt = performance.now();
-        if (typeof msg.data?.t === "number") {
-          const rtt = Math.max(0, performance.now() - msg.data.t);
-          rawRtt = Number(rtt.toFixed(1));
-          smoothRtt =
-            smoothRtt === null
-              ? rtt
-              : smoothRtt * (1 - SMOOTHING_ALPHA) + rtt * SMOOTHING_ALPHA;
-        }
       }
     } catch (err) {
       console.error("Error handling WS message:", msg.event, err);
