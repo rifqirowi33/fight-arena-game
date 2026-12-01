@@ -182,7 +182,6 @@ let smoothRtt = null;
 let lastPongAt = 0;
 let lastStatePayload = { players: [], combatEvents: [] };
 
-// State interpolasi & prediksi posisi
 const interpolatedPlayers = new Map();
 const predictedSelfPos = { x: null, y: null, initialized: false };
 let lastFrameTime = performance.now();
@@ -198,12 +197,11 @@ let forcedDisconnect = false;
 const PING_INTERVAL_MS = 1000;
 const PING_STALE_TIMEOUT_MS = 6000;
 const RECONNECT_WINDOW_MS = 60000;
-const FINAL_DISCONNECT_PHASE_MS = 10000;
+const FINAL_DISCONNECT_PHASE_MS = 2000;
 const RECONNECT_RETRY_MS = 1500;
 const SMOOTHING_ALPHA = 0.25;
 const AXIS_DEADZONE = 0.55;
 
-// Batas arena untuk prediksi klien agar tidak keluar arena
 const ARENA_BOUNDS = { minX: 36, maxX: 764, minY: 96, maxY: 584 };
 
 function clampArena(x, y) {
@@ -441,7 +439,6 @@ function syncTargetsFromServerPlayers(players) {
         predictedSelfPos.y = serverY;
         predictedSelfPos.initialized = true;
       } else {
-        // Koreksi lembut terhadap posisi server agar tidak drif maupun snap kasar
         const dx = serverX - predictedSelfPos.x;
         const dy = serverY - predictedSelfPos.y;
         const dist = Math.hypot(dx, dy);
@@ -450,7 +447,9 @@ function syncTargetsFromServerPlayers(players) {
           predictedSelfPos.x = serverX;
           predictedSelfPos.y = serverY;
         } else if (dist > 1.5) {
-          const rttFactor = smoothRtt ? Math.min(0.45, Math.max(0.15, 22 / (smoothRtt + 40))) : 0.28;
+          const rttFactor = smoothRtt
+            ? Math.min(0.45, Math.max(0.15, 22 / (smoothRtt + 40)))
+            : 0.28;
           predictedSelfPos.x += dx * rttFactor;
           predictedSelfPos.y += dy * rttFactor;
         }
@@ -483,7 +482,7 @@ function stepSimulationAndRender(now) {
   const rawDt = (now - lastFrameTime) / 1000;
   lastFrameTime = now;
   const dtSec = Math.min(0.05, Math.max(0.001, rawDt));
-  const frameScale = dtSec * 60; // Normalisasi ke tick 60 FPS
+  const frameScale = dtSec * 60;
 
   if (isBackdropDarkOffline) {
     drawHandler.draw({
@@ -497,8 +496,6 @@ function stepSimulationAndRender(now) {
     return;
   }
 
-  // Kecepatan smoothing menyesuaikan estimasi RTT:
-  // Jaringan lambat / ping tinggi -> lerping sedikit lebih halus untuk meredam jitter
   const rttMs = smoothRtt ?? 60;
   const baseLerp = rttMs > 140 ? 0.24 : rttMs > 80 ? 0.34 : 0.45;
   const lerpAlpha = 1 - Math.pow(1 - baseLerp, frameScale);
@@ -617,7 +614,7 @@ function updateNetworkCardUI(now = performance.now()) {
     }
     if (networkStatusDescEl) {
       networkStatusDescEl.textContent =
-        "10 detik terakhir: koneksi belum pulih. Jika tidak tersambung, sesi akan kembali ke halaman login.";
+        "2 detik terakhir: koneksi belum pulih. Sesi akan logout otomatis dan karakter dihapus dari arena.";
     }
     if (networkCountdownEl) {
       networkCountdownEl.textContent = `${finalSec.toFixed(1)}s`;
@@ -878,6 +875,7 @@ function exitToDarkLoginScreen(errorMessage = "") {
   selfStatus = "selecting";
   predictedSelfPos.initialized = false;
   interpolatedPlayers.clear();
+  lastStatePayload = { players: [], combatEvents: [] };
   setDarkOfflineBackdrop(true);
   if (authErrorEl && errorMessage) {
     authErrorEl.textContent = errorMessage;
@@ -910,7 +908,8 @@ function handleConnectionLost() {
   smoothRtt = null;
 
   const hasActiveSession = Boolean(
-    isAuthenticated || (savedSession && savedSession.accountId && savedSession.resumeToken)
+    isAuthenticated ||
+      (savedSession && savedSession.accountId && savedSession.resumeToken)
   );
 
   if (!hasActiveSession) {
@@ -944,7 +943,7 @@ function handleConnectionLost() {
 
     if (elapsed >= RECONNECT_WINDOW_MS) {
       exitToDarkLoginScreen(
-        "Koneksi terputus selama 60 detik (DISCONNECT). Silakan login kembali."
+        "Sesi berakhir setelah fase DISCONNECT. Akun otomatis logout dan karakter dihapus dari arena."
       );
       return;
     }
@@ -1043,7 +1042,8 @@ function pollGamepadInputs() {
           const val = pad.axes[ax];
           if (typeof val === "number" && Math.abs(val) >= 0.75) {
             const dir = val > 0 ? 1 : -1;
-            const arrow = ax === 0 ? (dir < 0 ? "←" : "→") : dir < 0 ? "↑" : "↓";
+            const arrow =
+              ax === 0 ? (dir < 0 ? "←" : "→") : dir < 0 ? "↑" : "↓";
             draftKeybinds[listeningAction] = {
               ...draftKeybinds[listeningAction],
               gamepadBtn: null,
@@ -1082,7 +1082,12 @@ function pollGamepadInputs() {
 }
 
 function updateMainLoop(now) {
-  if (isAuthenticated && selfStatus === "dead" && respawnDeadline > 0 && respawnTimerEl) {
+  if (
+    isAuthenticated &&
+    selfStatus === "dead" &&
+    respawnDeadline > 0 &&
+    respawnTimerEl
+  ) {
     const remainingSec = Math.max(0, (respawnDeadline - now) / 1000);
     respawnTimerEl.textContent = `${remainingSec.toFixed(1)}s`;
   }
@@ -1203,7 +1208,11 @@ function setupAuthAndSelector() {
   const charButtons = document.querySelectorAll("#select-panel [data-char]");
   charButtons.forEach((btn) => {
     btn.addEventListener("click", () => {
-      if (!isAuthenticated || selfStatus !== "selecting" || settingsView !== "none") {
+      if (
+        !isAuthenticated ||
+        selfStatus !== "selecting" ||
+        settingsView !== "none"
+      ) {
         return;
       }
       const charId = btn.getAttribute("data-char");

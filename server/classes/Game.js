@@ -13,7 +13,7 @@ const {
 const ROOM = "game";
 
 const RECONNECT_WINDOW_MS = 60000;
-const DISCONNECT_PHASE_MS = 10000;
+const DISCONNECT_PHASE_MS = 2000;
 
 const ALLOWED_KEYBIND_KEYS = new Set([
   "attack",
@@ -131,6 +131,8 @@ class Game {
 
   removePlayerEntity(player) {
     if (!player) return;
+    const accountId = player.accountId;
+
     if (this.players[player.id] === player) {
       delete this.players[player.id];
     }
@@ -139,8 +141,18 @@ class Game {
         delete this.players[pid];
       }
     }
-    if (player.accountId && this.suspendedSessions.has(player.accountId)) {
-      this.suspendedSessions.delete(player.accountId);
+    if (accountId && this.suspendedSessions.has(accountId)) {
+      this.suspendedSessions.delete(accountId);
+    }
+  }
+
+  expireDisconnectedSession(accountId, session) {
+    if (session?.player) {
+      session.player.clearAccount();
+      this.removePlayerEntity(session.player);
+    }
+    if (accountId) {
+      this.suspendedSessions.delete(accountId);
     }
   }
 
@@ -173,9 +185,7 @@ class Game {
       const now = Date.now();
       const disconnectAt =
         now + Math.max(0, RECONNECT_WINDOW_MS - DISCONNECT_PHASE_MS);
-      const expiresAt = player.unlimitedSession
-        ? Infinity
-        : now + RECONNECT_WINDOW_MS;
+      const expiresAt = now + RECONNECT_WINDOW_MS;
 
       player.beginReconnectGrace();
       this.suspendedSessions.set(player.accountId, {
@@ -202,7 +212,7 @@ class Game {
 
     const now = Date.now();
     if (now >= entry.expiresAt) {
-      this.removePlayerEntity(entry.player);
+      this.expireDisconnectedSession(accountId, entry);
       return null;
     }
 
@@ -302,19 +312,22 @@ class Game {
         }
 
         const suspended = this.suspendedSessions.get(res.user.id);
-        if (suspended && Date.now() < suspended.expiresAt) {
-          const resumed = this.resumeSuspendedSession(
-            ws,
-            id,
-            res.user.id,
-            suspended.player.resumeToken
-          );
-          if (resumed) {
-            return;
+        if (suspended) {
+          if (Date.now() < suspended.expiresAt) {
+            const resumed = this.resumeSuspendedSession(
+              ws,
+              id,
+              res.user.id,
+              suspended.player.resumeToken
+            );
+            if (resumed) {
+              return;
+            }
+          } else {
+            this.expireDisconnectedSession(res.user.id, suspended);
           }
         }
 
-        // Keluarkan sesi lama akun yang sama ke halaman login tanpa menutup WebSocket
         this.evictOtherAccountSessions(res.user.id, id);
 
         player.setAccount(res.user);
@@ -377,7 +390,7 @@ class Game {
       }
 
       if (now >= session.expiresAt) {
-        this.removePlayerEntity(session.player);
+        this.expireDisconnectedSession(accountId, session);
         continue;
       }
 
