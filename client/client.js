@@ -185,6 +185,8 @@ let specialReadyDeadline = 0;
 let rawRtt = null;
 let smoothRtt = null;
 let lastPongAt = 0;
+const recentRtts = [];
+const RTT_WINDOW_SIZE = 6;
 let lastStatePayload = { players: [], combatEvents: [] };
 
 const interpolatedPlayers = new Map();
@@ -204,8 +206,33 @@ const PING_STALE_TIMEOUT_MS = 8000;
 const RECONNECT_WINDOW_MS = 60000;
 const FINAL_DISCONNECT_PHASE_MS = 2000;
 const RECONNECT_RETRY_MS = 1000;
-const SMOOTHING_ALPHA = 0.25;
 const AXIS_DEADZONE = 0.55;
+
+function updatePingEstimate(rttMs) {
+  rawRtt = Number(rttMs.toFixed(1));
+  recentRtts.push(rttMs);
+  if (recentRtts.length > RTT_WINDOW_SIZE) {
+    recentRtts.shift();
+  }
+
+  const sorted = [...recentRtts].sort((a, b) => a - b);
+  // Gunakan sampel terendah / kuartil bawah agar lonjakan 1 paket tidak menaikkan ping terlalu lama
+  const baseRtt = sorted.length >= 4 ? sorted[1] : sorted[0];
+
+  if (smoothRtt === null) {
+    smoothRtt = baseRtt;
+  } else if (baseRtt <= smoothRtt) {
+    smoothRtt = smoothRtt * 0.35 + baseRtt * 0.65;
+  } else {
+    smoothRtt = smoothRtt * 0.82 + baseRtt * 0.18;
+  }
+}
+
+function resetPingEstimate() {
+  rawRtt = null;
+  smoothRtt = null;
+  recentRtts.length = 0;
+}
 
 function loadSavedSession() {
   try {
@@ -506,11 +533,11 @@ function stepSimulationAndRender(now) {
     inputs.left || inputs.right || inputs.up || inputs.down
   );
 
-  // Kejar cepat tanpa slide/ice-skating; snap langsung saat berhenti atau jarak sangat dekat
-  const selfFollowRate = 65;
+  // Kejar cepat tanpa licin; batasi lonjakan per frame agar karakter swift tinggi tidak tersendat
+  const selfFollowRate = 85;
   const selfAlpha = 1 - Math.exp(-selfFollowRate * dtSec);
 
-  const remoteFollowRate = 28;
+  const remoteFollowRate = 32;
   const remoteAlpha = 1 - Math.exp(-remoteFollowRate * dtSec);
 
   const sourcePlayers = lastStatePayload.players || [];
@@ -536,12 +563,33 @@ function stepSimulationAndRender(now) {
       const dy = selfTracker.targetY - selfTracker.renderY;
       const dist = Math.hypot(dx, dy);
 
-      if (!hasDirectionalInput || dist > 260 || dist < 1.25) {
+      if (!hasDirectionalInput) {
+        // Berhenti langsung tanpa efek meluncur/kepleset
+        if (dist <= 24) {
+          selfTracker.renderX = selfTracker.targetX;
+          selfTracker.renderY = selfTracker.targetY;
+        } else {
+          selfTracker.renderX += dx * Math.min(1, dtSec * 55);
+          selfTracker.renderY += dy * Math.min(1, dtSec * 55);
+        }
+      } else if (dist > 260 || dist < 0.5) {
         selfTracker.renderX = selfTracker.targetX;
         selfTracker.renderY = selfTracker.targetY;
       } else {
-        selfTracker.renderX += dx * selfAlpha;
-        selfTracker.renderY += dy * selfAlpha;
+        // Batasi langkah per frame agar paket broadcast 25Hz yang datang tidak merata tidak patah
+        const stepX = dx * selfAlpha;
+        const stepY = dy * selfAlpha;
+        const maxStep = Math.max(12, dist * 0.6);
+        const stepLen = Math.hypot(stepX, stepY);
+
+        if (stepLen > maxStep) {
+          const scale = maxStep / stepLen;
+          selfTracker.renderX += stepX * scale;
+          selfTracker.renderY += stepY * scale;
+        } else {
+          selfTracker.renderX += stepX;
+          selfTracker.renderY += stepY;
+        }
       }
 
       selfTracker.posObj.x = selfTracker.renderX;
@@ -728,6 +776,7 @@ function closeSettingsCompletely() {
 function returnToAuthScreen(message = "", darkOffline = false) {
   stopRecoveryLoop();
   clearPersistedSession();
+  resetPingEstimate();
   savedKeybinds = createDefaultKeybindsClone();
   draftKeybinds = createDefaultKeybindsClone();
   hasUnsavedKeybinds = false;
@@ -935,7 +984,7 @@ function handleConnectionLost() {
   settingsView = "none";
   listeningAction = null;
   releaseAllInputs();
-  smoothRtt = null;
+  resetPingEstimate();
 
   const hasActiveSession = Boolean(
     isAuthenticated ||
@@ -1506,27 +1555,6 @@ function connect() {
     const raw = event.data;
     if (typeof raw !== "string") return;
 
-    // Fast-path pong agar pengukuran RTT minimal overhead
-    if (raw.includes('"pong"')) {
-      try {
-        const pMsg = JSON.parse(raw);
-        if (pMsg?.event === "pong") {
-          lastPongAt = performance.now();
-          if (typeof pMsg.data?.t === "number") {
-            const rtt = Math.max(0, lastPongAt - pMsg.data.t);
-            rawRtt = Number(rtt.toFixed(1));
-            smoothRtt =
-              smoothRtt === null
-                ? rtt
-                : smoothRtt * (1 - SMOOTHING_ALPHA) + rtt * SMOOTHING_ALPHA;
-          }
-          return;
-        }
-      } catch {
-        return;
-      }
-    }
-
     let msg;
     try {
       msg = JSON.parse(raw);
@@ -1537,6 +1565,15 @@ function connect() {
     if (!msg || typeof msg.event !== "string") return;
 
     try {
+      if (msg.event === "pong") {
+        lastPongAt = performance.now();
+        if (typeof msg.data?.t === "number") {
+          const rtt = Math.max(0, lastPongAt - msg.data.t);
+          updatePingEstimate(rtt);
+        }
+        return;
+      }
+
       if (msg.event === "welcome") {
         selfId = msg.data?.id || null;
         if (recoveryPhase === "none" && msg.data?.self) {
